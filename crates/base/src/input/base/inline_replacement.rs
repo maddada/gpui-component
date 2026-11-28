@@ -464,6 +464,17 @@ macro_rules! inline_replacement_api {
             pub fn inline_replacement_at(&self, position: Point<Pixels>) -> Option<Range<usize>> {
                 self.inline_replacement_under(position)
             }
+
+            /// The byte offset a press at `position` (window coordinates) would
+            /// put the caret at, as laid out by the last paint; a replacement
+            /// counts as one unit, so the offset is never inside one.
+            ///
+            /// CDXC:SessionChat 2026-11-28 WHY: Ghostex moves a quote pill by
+            /// dragging it to another place in its chat box, which needs the
+            /// offset under the pointer without starting a selection drag.
+            pub fn offset_at(&self, position: Point<Pixels>) -> usize {
+                self.index_for_mouse_position(position).0
+            }
         }
     };
 }
