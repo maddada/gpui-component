@@ -25,6 +25,7 @@ mod decorations;
 mod diagnostics;
 #[path = "editor/display_map/mod.rs"]
 mod display_map;
+pub(crate) use display_map::{is_rtl_paragraph, strong_direction};
 mod editor;
 #[path = "base/element.rs"]
 mod element;

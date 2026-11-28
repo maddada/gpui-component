@@ -26,10 +26,27 @@ pub(crate) fn has_rtl(text: &str) -> bool {
         })
 }
 
+/// The direction of `text`'s first strong character, as `dir="auto"` decides
+/// on the web (`Some(true)` for right-to-left, `Some(false)` for left-to-right,
+/// `None` when `text` holds only neutral or weak characters).
+pub(crate) fn strong_direction(text: &str) -> Option<bool> {
+    if text.is_ascii() {
+        return text
+            .bytes()
+            .any(|b| b.is_ascii_alphabetic())
+            .then_some(false);
+    }
+    match unicode_bidi::get_base_direction(text) {
+        Direction::Rtl => Some(true),
+        Direction::Ltr => Some(false),
+        Direction::Mixed => None,
+    }
+}
+
 /// Whether a paragraph reads right to left, decided by its first strong
 /// character as `dir="auto"` does on the web.
 pub(crate) fn is_rtl_paragraph(text: &str) -> bool {
-    !text.is_ascii() && unicode_bidi::get_base_direction(text) == Direction::Rtl
+    strong_direction(text) == Some(true)
 }
 
 /// One glyph cluster of a row: the source bytes it draws and where it is drawn.

@@ -48,6 +48,9 @@ pub(super) struct InlineFlow {
     /// The block editor leaf this flow renders (design D3): its fragments
     /// and atoms are reported to the editor sink as pieces.
     editor_key: Option<u64>,
+    /// Whether this flow belongs to a right-to-left paragraph (`dir="auto"`),
+    /// ordering each wrapped line's fragments right-to-left via UAX #9.
+    rtl: bool,
 }
 
 /// Bytes an image or custom inline node occupies in an editor leaf (one
@@ -183,11 +186,13 @@ struct FlowLayoutKey {
     items: Vec<MeasureItem>,
     image_sizes: Vec<Option<Size<Pixels>>>,
     typography: InlineFlowTypography,
+    rtl: bool,
 }
 
 impl FlowLayoutKey {
     fn matches(&self, other: &Self) -> bool {
         self.font_generation == other.font_generation
+            && self.rtl == other.rtl
             && self.items.len() == other.items.len()
             && self
                 .items
@@ -220,12 +225,14 @@ enum PositionedFragment {
     Object {
         item_ix: usize,
         origin: gpui::Point<Pixels>,
+        line_width: Pixels,
         object: Box<MeasuredInlineObject>,
         selection_bounds: Bounds<Pixels>,
     },
     Text {
         item_ix: usize,
         origin: gpui::Point<Pixels>,
+        line_width: Pixels,
         size: Size<Pixels>,
         source_range: Range<usize>,
         font_size: Pixels,
@@ -246,6 +253,7 @@ enum PositionedFragment {
     Image {
         item_ix: usize,
         origin: gpui::Point<Pixels>,
+        line_width: Pixels,
         size: Size<Pixels>,
     },
 }
@@ -352,6 +360,7 @@ impl InlineFlow {
             leaf: None,
             hover_underline: None,
             editor_key: None,
+            rtl: false,
         }
     }
 
@@ -387,6 +396,11 @@ impl InlineFlow {
             self.id = ("editor-leaf", key).into();
         }
         self.editor_key = key;
+        self
+    }
+
+    pub(super) fn right_to_left(mut self, rtl: bool) -> Self {
+        self.rtl = rtl;
         self
     }
 
@@ -516,6 +530,7 @@ impl Element for InlineFlow {
             items: measure_items,
             image_sizes,
             typography: typography.clone(),
+            rtl: self.rtl,
         });
         let layout_state = InlineFlowLayoutState {
             typography: typography.clone(),
@@ -552,6 +567,7 @@ impl Element for InlineFlow {
                                 &objects,
                                 &typography.text_style,
                                 wrap_width,
+                                key.rtl,
                                 window,
                                 cx,
                             )
@@ -662,7 +678,13 @@ impl Element for InlineFlow {
         } else {
             Vec::new()
         };
+        let align_offset = |line_width: Pixels| match text_style.text_align {
+            gpui::TextAlign::Left => Pixels::ZERO,
+            gpui::TextAlign::Center => ((bounds.size.width - line_width) / 2.).max(Pixels::ZERO),
+            gpui::TextAlign::Right => (bounds.size.width - line_width).max(Pixels::ZERO),
+        };
         if let Some((key, sink)) = &editor {
+            let empty_offset = point(align_offset(Pixels::ZERO), Pixels::ZERO);
             for (start, line_bounds) in &layout.empty_lines {
                 // Flow layout uses a one-byte object placeholder; the public
                 // leaf coordinate space uses the three-byte U+FFFC instead.
@@ -685,7 +707,10 @@ impl Element for InlineFlow {
                 sink.report_empty_piece(
                     *key,
                     leaf_start + start - flow_start,
-                    Bounds::new(bounds.origin + line_bounds.origin, line_bounds.size),
+                    Bounds::new(
+                        bounds.origin + empty_offset + line_bounds.origin,
+                        line_bounds.size,
+                    ),
                 );
             }
         }
@@ -711,6 +736,7 @@ impl Element for InlineFlow {
                 PositionedFragment::Object {
                     item_ix,
                     origin,
+                    line_width,
                     object,
                     selection_bounds,
                 } => {
@@ -725,25 +751,23 @@ impl Element for InlineFlow {
                     else {
                         continue;
                     };
+                    let row_origin = bounds.origin + point(align_offset(*line_width), Pixels::ZERO);
                     let object_size = object.metrics.size;
                     let overlays =
-                        report_box(*item_ix, Bounds::new(bounds.origin + *origin, object_size));
+                        report_box(*item_ix, Bounds::new(row_origin + *origin, object_size));
                     let mut element = InlineObject::new(
                         ("inline-object", *id),
                         text.clone(),
                         accessibility_label.clone(),
                         (**object).clone(),
                         selected.clone(),
-                        Bounds::new(
-                            bounds.origin + selection_bounds.origin,
-                            selection_bounds.size,
-                        ),
+                        Bounds::new(row_origin + selection_bounds.origin, selection_bounds.size),
                         Some(flow_id),
                     )
                     .link(link.clone(), self.link_click_handler.clone())
                     .into_any_element();
                     element.prepaint_as_root(
-                        bounds.origin + *origin,
+                        row_origin + *origin,
                         size(
                             AvailableSpace::Definite(object_size.width),
                             AvailableSpace::Definite(object_size.height),
@@ -761,6 +785,7 @@ impl Element for InlineFlow {
                 PositionedFragment::Text {
                     item_ix,
                     origin,
+                    line_width,
                     size: fragment_size,
                     source_range,
                     font_size,
@@ -783,6 +808,7 @@ impl Element for InlineFlow {
                     else {
                         continue;
                     };
+                    let row_origin = bounds.origin + point(align_offset(*line_width), Pixels::ZERO);
                     // Where this fragment's text is in its source state: a
                     // reference chip stands for its whole link, whatever part
                     // of its label is selected.
@@ -812,20 +838,22 @@ impl Element for InlineFlow {
                     };
                     let chip = chip.clone().map(|mut chip| {
                         chip.bounds =
-                            Bounds::new(bounds.origin + chip.bounds.origin, chip.bounds.size);
+                            Bounds::new(row_origin + chip.bounds.origin, chip.bounds.size);
                         chip
                     });
                     let background = code_background
                         .as_ref()
-                        .map(|code| code.clone().offset(bounds.origin));
+                        .map(|code| code.clone().offset(row_origin));
                     // The fragment's typography: the flow's style at the
                     // fragment's size, on one line. Fragments are already
-                    // wrapped, so this leaf must not wrap independently.
+                    // wrapped and aligned by the flow, so this leaf must not
+                    // wrap or re-align independently.
                     let mut fragment_style = text_style.clone();
                     fragment_style.font_size = font_size.into();
                     fragment_style.line_height =
                         (fragment_size.height - insets.top - insets.bottom).into();
                     fragment_style.white_space = WhiteSpace::Nowrap;
+                    fragment_style.text_align = gpui::TextAlign::Left;
                     if let Some(reference) = reference.as_ref().filter(|_| *clamped) {
                         // Ghostex fork: GPUI decides whether to shorten with the style's font,
                         // not the runs', so a chip in its own font (a command chip's mono, wider
@@ -926,14 +954,14 @@ impl Element for InlineFlow {
                                     bar_below,
                                     cx,
                                 ),
-                                bounds.origin + origin,
+                                row_origin + origin,
                                 fragment_size,
                             ),
                             _ => (
                                 inline
-                                    .paint_origin(bounds.origin + origin + point(left, insets.top))
+                                    .paint_origin(row_origin + origin + point(left, insets.top))
                                     .into_any_element(),
-                                bounds.origin + origin + point(left, insets.top),
+                                row_origin + origin + point(left, insets.top),
                                 size(
                                     fragment_size.width - left - right,
                                     fragment_size.height - insets.top - insets.bottom,
@@ -969,6 +997,7 @@ impl Element for InlineFlow {
                 PositionedFragment::Image {
                     item_ix,
                     origin,
+                    line_width,
                     size: fragment_size,
                 } => {
                     let InlineFlowItem::Image {
@@ -980,9 +1009,10 @@ impl Element for InlineFlow {
                     else {
                         continue;
                     };
+                    let row_origin = bounds.origin + point(align_offset(*line_width), Pixels::ZERO);
                     let (origin, fragment_size) = (*origin, *fragment_size);
                     let overlays =
-                        report_box(*item_ix, Bounds::new(bounds.origin + origin, fragment_size));
+                        report_box(*item_ix, Bounds::new(row_origin + origin, fragment_size));
                     let mut element = Self::image_element(
                         elements.len(),
                         source,
@@ -994,7 +1024,7 @@ impl Element for InlineFlow {
                         self.default_cursor,
                     );
                     element.prepaint_as_root(
-                        bounds.origin + origin,
+                        row_origin + origin,
                         size(
                             AvailableSpace::Definite(fragment_size.width),
                             AvailableSpace::Definite(fragment_size.height),
@@ -1247,6 +1277,7 @@ fn layout_flow(
         &objects,
         text_style,
         wrap_width,
+        false,
         window,
         cx,
     )
@@ -1258,12 +1289,76 @@ thread_local! {
     pub(super) static FLOW_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Reorders one wrapped line's fragments into visual left-to-right order for a
+/// right-to-left paragraph using the Unicode Bidirectional Algorithm (UAX #9).
+fn reorder_rtl_fragments(line_fragments: &mut Vec<LineFragmentLayout>, items: &[MeasureItem]) {
+    let mut markers = String::with_capacity(line_fragments.len() * 2);
+    let mut byte_starts = Vec::with_capacity(line_fragments.len());
+    for fragment in line_fragments.iter() {
+        byte_starts.push(markers.len());
+        let token = match &fragment.kind {
+            LineFragmentKind::Text {
+                text,
+                code_background,
+                chip,
+                ..
+            } => {
+                let is_reference = matches!(
+                    items.get(fragment.item_ix),
+                    Some(MeasureItem::Text {
+                        reference: Some(_),
+                        ..
+                    })
+                );
+                match crate::input::strong_direction(text) {
+                    Some(true) => 'א',
+                    Some(false) => 'a',
+                    None if code_background.is_some() || chip.is_some() || is_reference => 'a',
+                    None if text.chars().all(char::is_whitespace) => ' ',
+                    None => '.',
+                }
+            }
+            LineFragmentKind::Object(_) | LineFragmentKind::Image => '\u{FFFC}',
+        };
+        markers.push(token);
+    }
+    let bidi = unicode_bidi::BidiInfo::new(&markers, Some(unicode_bidi::Level::rtl()));
+    let Some(para) = bidi.paragraphs.first() else {
+        return;
+    };
+    let (levels, runs) = bidi.visual_runs(para, 0..markers.len());
+    let mut slots: Vec<Option<LineFragmentLayout>> = line_fragments.drain(..).map(Some).collect();
+    for run in runs {
+        let start_ix = byte_starts.partition_point(|start| *start < run.start);
+        let end_ix = byte_starts.partition_point(|start| *start < run.end);
+        let is_rtl = levels.get(run.start).is_some_and(|level| level.is_rtl());
+        if is_rtl {
+            for ix in (start_ix..end_ix).rev() {
+                if let Some(fragment) = slots[ix].take() {
+                    line_fragments.push(fragment);
+                }
+            }
+        } else {
+            for ix in start_ix..end_ix {
+                if let Some(fragment) = slots[ix].take() {
+                    line_fragments.push(fragment);
+                }
+            }
+        }
+    }
+    for fragment in slots.into_iter().flatten() {
+        line_fragments.push(fragment);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn layout_measured_flow(
     items: &[MeasureItem],
     image_sizes: &[Option<Size<Pixels>>],
     prepared_objects: &[Option<MeasuredInlineObject>],
     text_style: &TextStyle,
     wrap_width: Option<Pixels>,
+    rtl: bool,
     window: &mut Window,
     _cx: &mut App,
 ) -> InlineFlowLayout {
@@ -1331,8 +1426,8 @@ fn layout_measured_flow(
                     let shaped_line = shape_line(text.clone(), font_size, &runs, window);
                     let full = shaped_line.width() + reference.extra_width();
                     let natural = reference.capped_width(full);
-                    let clamped = natural < full
-                        || wrap_width.is_some_and(|wrap_width| natural > wrap_width);
+                    let clamped =
+                        natural < full || wrap_width.is_some_and(|wrap_width| natural > wrap_width);
                     let width = wrap_width.map_or(natural, |wrap_width| natural.min(wrap_width));
                     let glyph_size = size(width, shaped_line.ascent + shaped_line.descent);
                     let baseline = shaped_line.ascent;
@@ -1521,6 +1616,9 @@ fn layout_measured_flow(
                 ),
             ));
         }
+        if rtl && line_fragments.len() > 1 {
+            reorder_rtl_fragments(&mut line_fragments, items);
+        }
         let mut x = Pixels::ZERO;
         for mut fragment in line_fragments {
             // Give a text run's glyph box equal leading on both sides, as
@@ -1545,6 +1643,7 @@ fn layout_measured_flow(
                 LineFragmentKind::Object(object) => PositionedFragment::Object {
                     item_ix: fragment.item_ix,
                     origin,
+                    line_width,
                     object,
                     selection_bounds,
                 },
@@ -1560,6 +1659,7 @@ fn layout_measured_flow(
                     clamped,
                     item_ix: fragment.item_ix,
                     origin,
+                    line_width,
                     size: fragment.size,
                     source_range: fragment.source_range,
                     selection_bounds,
@@ -1580,6 +1680,7 @@ fn layout_measured_flow(
                 LineFragmentKind::Image => PositionedFragment::Image {
                     item_ix: fragment.item_ix,
                     origin,
+                    line_width,
                     size: fragment.size,
                 },
             };

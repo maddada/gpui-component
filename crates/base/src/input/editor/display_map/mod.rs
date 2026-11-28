@@ -10,7 +10,7 @@
 mod bidi;
 mod display_map;
 mod inline_line;
-pub(crate) use bidi::is_rtl_paragraph;
+pub(crate) use bidi::{is_rtl_paragraph, strong_direction};
 pub(crate) use inline_line::{InlineFragment, InputLine};
 mod fold_map;
 mod folding;

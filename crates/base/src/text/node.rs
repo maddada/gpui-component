@@ -1953,12 +1953,8 @@ impl Paragraph {
     /// lays it out right-aligned as a `dir="auto"` block is on the web.
     pub(super) fn is_right_to_left(&self) -> bool {
         for node in &self.children {
-            for c in node.text.chars() {
-                match unicode_bidi::bidi_class(c) {
-                    unicode_bidi::BidiClass::L => return false,
-                    unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL => return true,
-                    _ => {}
-                }
+            if let Some(rtl) = crate::input::strong_direction(&node.text) {
+                return rtl;
             }
         }
         false
@@ -2561,6 +2557,8 @@ impl CodeBlock {
         let block = div()
             .w_full()
             .min_w_0()
+            // Code blocks always stay left-to-right even inside an RTL quote or list item.
+            .text_left()
             .when(actions.is_none(), |this| this.p_3())
             .bg(style.code_background())
             .font_family(mono_font)
@@ -2960,6 +2958,7 @@ impl Paragraph {
             .link_secondary_click(node_cx.link_secondary_click.clone())
             .hover_underline(hover_link_underline(&node_cx.style))
             .editor_key(self.leaf_key())
+            .right_to_left(self.is_right_to_left())
             .into_any_element();
         }
 
@@ -3895,6 +3894,30 @@ impl BlockNode {
 }
 
 impl BlockNode {
+    /// Whether this block's own words start right-to-left (`dir="auto"`).
+    /// Code blocks and non-prose blocks stay left-to-right.
+    pub(super) fn is_right_to_left(&self) -> bool {
+        match self {
+            BlockNode::Paragraph(paragraph) => paragraph.is_right_to_left(),
+            BlockNode::Heading { children, .. } => children.is_right_to_left(),
+            BlockNode::Blockquote { children, .. }
+            | BlockNode::ListItem { children, .. }
+            | BlockNode::List { children, .. }
+            | BlockNode::Root { children, .. } => Self::blocks_are_right_to_left(children),
+            BlockNode::CodeBlock(_)
+            | BlockNode::Table(_)
+            | BlockNode::Custom { .. }
+            | BlockNode::Break { .. }
+            | BlockNode::HorizontalRule { .. }
+            | BlockNode::Definition { .. }
+            | BlockNode::Unknown => false,
+        }
+    }
+
+    fn blocks_are_right_to_left(children: &[BlockNode]) -> bool {
+        children.first().is_some_and(BlockNode::is_right_to_left)
+    }
+
     /// The box a list item's marker sits in.
     ///
     /// It is a box of its own so a host can give it a fixed gutter
@@ -4014,7 +4037,8 @@ impl BlockNode {
                 this.child(
                     div()
                         .flex()
-                        .mr_1p5()
+                        .when(rtl, |this| this.ml_1p5())
+                        .when(!rtl, |this| this.mr_1p5())
                         .h(line_height)
                         .flex_none()
                         .items_center()
@@ -4064,10 +4088,7 @@ impl BlockNode {
                 .when(*spread, |this| this.child(div()))
                 .children({
                     let mut items: Vec<Div> = Vec::with_capacity(children.len());
-                    let rtl = match children.first() {
-                        Some(BlockNode::Paragraph(paragraph)) => paragraph.is_right_to_left(),
-                        _ => false,
-                    };
+                    let rtl = Self::blocks_are_right_to_left(children);
 
                     for (child_ix, child) in children.iter().enumerate() {
                         match child {
@@ -4120,9 +4141,11 @@ impl BlockNode {
                                 // A nested list is a block of its own, so it
                                 // keeps the paragraph gap around it rather than
                                 // sitting tight against the item that opened it.
+                                let nested_rtl = child.is_right_to_left();
                                 items.push(
                                     div()
-                                        .ml(rems(1.))
+                                        .when(nested_rtl, |this| this.mr(rems(1.)))
+                                        .when(!nested_rtl, |this| this.ml(rems(1.)))
                                         .pt(node_cx.style.paragraph_gap())
                                         .pb(node_cx.style.paragraph_gap())
                                         .child(child.render_block(
@@ -4397,6 +4420,8 @@ impl BlockNode {
                     .map(|span| TextLeafKey::table_cell(span.start, cell_ordinal));
                 cell_ordinal += 1;
                 let align = table.column_align(ix);
+                let align_right = align == ColumnumnAlign::Right
+                    || (align == ColumnumnAlign::None && cell.children.is_right_to_left());
                 let is_last_col = ix == row.children.len() - 1;
                 let width = col_w.get(ix).copied().unwrap_or(CELL_MIN_PX);
                 let min_width = col_min_w.get(ix).copied().unwrap_or(CELL_MIN_PX);
@@ -4415,7 +4440,7 @@ impl BlockNode {
                         .overflow_hidden()
                         .when(clip, |this| this.whitespace_nowrap())
                         .when(align == ColumnumnAlign::Center, |this| this.text_center())
-                        .when(align == ColumnumnAlign::Right, |this| this.text_right())
+                        .when(align_right, |this| this.text_right())
                         .px_2()
                         .py_1()
                         .when(!is_last_col, |this| {
@@ -4527,6 +4552,8 @@ impl BlockNode {
                     .map(|span| TextLeafKey::table_cell(span.start, cell_ordinal));
                 cell_ordinal += 1;
                 let align = table.column_align(ix);
+                let align_right = align == ColumnumnAlign::Right
+                    || (align == ColumnumnAlign::None && cell.children.is_right_to_left());
                 let is_last_col = ix == row.children.len() - 1;
                 let len = col_lens
                     .get(ix)
@@ -4538,7 +4565,7 @@ impl BlockNode {
                     div()
                         .overflow_hidden()
                         .when(align == ColumnumnAlign::Center, |this| this.text_center())
-                        .when(align == ColumnumnAlign::Right, |this| this.text_right())
+                        .when(align_right, |this| this.text_right())
                         .min_w_16()
                         .w(Length::Definite(relative(len as f32)))
                         .px_2()
@@ -4671,6 +4698,7 @@ impl BlockNode {
                 let text_size = text_size.to_pixels(px(14.));
 
                 div()
+                    .w_full()
                     .pb(rems(0.3))
                     .whitespace_normal()
                     .text_size(text_size)
@@ -4690,30 +4718,46 @@ impl BlockNode {
                     ))
                     .into_any_element()
             }
-            BlockNode::Blockquote { children, .. } => gapped(
-                div()
-                    .w_full()
-                    .text_color(node_cx.style.muted_foreground())
-                    .border_l_3()
-                    .border_color(node_cx.style.border())
-                    .px_4()
-                    .refine_style(node_cx.style.blockquote_style())
-                    // Nested tables measure while rendering, before this div applies its text style.
-                    .children({
-                        let children_len = children.len();
-                        children.into_iter().enumerate().map(move |(index, c)| {
-                            let is_last = index == children_len - 1;
-                            window.with_text_style(
-                                Some(node_cx.style.blockquote_style().text.clone()),
-                                |window| {
-                                    c.render_block(options.is_last(is_last), node_cx, window, cx)
-                                },
-                            )
+            BlockNode::Blockquote { children, .. } => {
+                let rtl = Self::blocks_are_right_to_left(children);
+                let mut quote_style = node_cx.style.blockquote_style().clone();
+                if rtl
+                    && quote_style.border_widths.left.is_some()
+                    && quote_style.border_widths.right.is_none()
+                {
+                    quote_style.border_widths.right = quote_style.border_widths.left.take();
+                }
+                gapped(
+                    div()
+                        .w_full()
+                        .text_color(node_cx.style.muted_foreground())
+                        .when(rtl, |this| this.border_r_3())
+                        .when(!rtl, |this| this.border_l_3())
+                        .border_color(node_cx.style.border())
+                        .px_4()
+                        .refine_style(&quote_style)
+                        // Nested tables measure while rendering, before this div applies its text style.
+                        .children({
+                            let children_len = children.len();
+                            children.into_iter().enumerate().map(move |(index, c)| {
+                                let is_last = index == children_len - 1;
+                                window.with_text_style(
+                                    Some(node_cx.style.blockquote_style().text.clone()),
+                                    |window| {
+                                        c.render_block(
+                                            options.is_last(is_last),
+                                            node_cx,
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )
+                            })
                         })
-                    })
-                    .into_any_element(),
-                mb,
-            ),
+                        .into_any_element(),
+                    mb,
+                )
+            }
             BlockNode::List {
                 children,
                 ordered,

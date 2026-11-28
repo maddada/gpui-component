@@ -39,6 +39,12 @@ pub use style::*;
 pub use text_find::TextFind;
 pub use text_view::*;
 
+/// Whether a block's text reads right to left, decided by its first strong
+/// character — the same rule `TextareaState::auto_text_direction` uses per line.
+pub fn is_rtl_paragraph(text: &str) -> bool {
+    crate::input::is_rtl_paragraph(text)
+}
+
 pub(crate) fn init(cx: &mut App) {
     inline::init(cx);
     state::init(cx);

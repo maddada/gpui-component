@@ -14,7 +14,7 @@ pub use gpui_base::text::{
     MarkdownBlockParserFn, MarkdownBlockRenderFn, MarkdownExtensions, MarkdownNode,
     MarkdownParseContext, MarkdownPlugin, RangeHighlight, RangeHighlightError, RenderedText,
     SelectionFormat, TableData, TextFind, TextViewLink, TextViewMotion, TextViewState,
-    markdown_ast,
+    is_rtl_paragraph, markdown_ast,
 };
 pub use style::TextViewStyle;
 
