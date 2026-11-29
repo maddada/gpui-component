@@ -45,6 +45,33 @@ pub fn reference_card(text: &SharedString, window: &mut Window, cx: &mut App) ->
     build(text, window, cx)
 }
 
+/// Ghostex: draws what an in-window bubble shows behind its content (the desktop paints the
+/// theme's blurred artwork under the bubble's colour), or `None` to keep the bubble's own fill.
+type TooltipBackdropFn = dyn Fn(gpui::Corners<gpui::Pixels>, &mut Window, &mut App) -> Option<gpui::AnyElement>
+    + Send
+    + Sync
+    + 'static;
+
+struct TooltipBackdrop(std::sync::Arc<TooltipBackdropFn>);
+
+impl gpui::Global for TooltipBackdrop {}
+
+/// Ghostex: install the backdrop every bubble drawn inside its window asks for.
+pub fn set_tooltip_backdrop<F>(backdrop: F, cx: &mut App)
+where
+    F: Fn(gpui::Corners<gpui::Pixels>, &mut Window, &mut App) -> Option<gpui::AnyElement>
+        + Send
+        + Sync
+        + 'static,
+{
+    cx.set_global(TooltipBackdrop(std::sync::Arc::new(backdrop)));
+}
+
+fn tooltip_backdrop(window: &mut Window, cx: &mut App) -> Option<gpui::AnyElement> {
+    let backdrop = cx.try_global::<TooltipBackdrop>()?.0.clone();
+    backdrop(gpui::Corners::all(px(TOOLTIP_RADIUS)), window, cx)
+}
+
 /// Ghostex: the corner radius of every tooltip bubble, in a frosted window or not.
 ///
 /// CDXC:Tooltips 2026-10-05 DECISION:
@@ -241,6 +268,9 @@ impl Render for Tooltip {
         // CDXC:Tooltips 2026-09-26 WHY:
         // The wrapper reports the bubble's laid-out frame (its only child, borders included). A canvas inside the bubble, the obvious way, sits at the bubble's content origin because an absolute child without insets keeps its static position, so the blur ran one padding plus border to the right of the bubble and the bubble no longer matched its text.
         let frosted = window.frosted_surface();
+        // Ghostex: inside its window the bubble may sit on a backdrop the app draws (the theme's
+        // blurred artwork); a bubble in a frosted window has the window's blur instead.
+        let backdrop = (!frosted).then(|| tooltip_backdrop(window, cx)).flatten();
         let measure = text_measure(&self.style, window);
         let foreground = cx.theme().popover_foreground;
         let text_content = matches!(self.content, TooltipContext::Text(_));
@@ -346,6 +376,10 @@ impl Render for Tooltip {
                     .text_size(rems(TOOLTIP_TEXT_REMS))
                     .line_height(relative(1.4))
                     .refine_style(&self.style)
+                    .when(backdrop.is_some(), |this| {
+                        this.relative().bg(gpui::transparent_black())
+                    })
+                    .children(backdrop)
                     .child(title_row)
                     .children(rows),
             )
