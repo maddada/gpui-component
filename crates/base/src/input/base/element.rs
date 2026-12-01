@@ -2526,10 +2526,14 @@ impl<M: InputModeKind> TextElement<M> {
                         let local = object.start - line_start..object.end - line_start;
                         if offset < local.start {
                             let part = offset..local.start;
+                            let sub_text: SharedString = text[part.clone()].to_owned().into();
+                            let part_runs = runs_for_range(runs, run_offset, &part);
+                            let part_runs = align_runs_to_char_boundaries(&sub_text, &part_runs)
+                                .unwrap_or(part_runs);
                             let shaped = window.text_system().shape_line(
-                                text[part.clone()].to_owned().into(),
+                                sub_text,
                                 font_size,
-                                &runs_for_range(runs, run_offset, &part),
+                                &part_runs,
                                 None,
                             );
                             let width = shaped.width;
@@ -2588,10 +2592,14 @@ impl<M: InputModeKind> TextElement<M> {
                     }
                     if offset < range.end {
                         let part = offset..range.end;
+                        let sub_text: SharedString = text[part.clone()].to_owned().into();
+                        let part_runs = runs_for_range(runs, run_offset, &part);
+                        let part_runs = align_runs_to_char_boundaries(&sub_text, &part_runs)
+                            .unwrap_or(part_runs);
                         let shaped = window.text_system().shape_line(
-                            text[part.clone()].to_owned().into(),
+                            sub_text,
                             font_size,
-                            &runs_for_range(runs, run_offset, &part),
+                            &part_runs,
                             None,
                         );
                         let width = shaped.width;
@@ -3100,6 +3108,8 @@ impl<M: InputModeKind> TextElement<M> {
             let mut line_has_background = false;
 
             for (line, line_runs) in placeholder_line_runs(&placeholder_text, runs) {
+                let line_runs =
+                    align_runs_to_char_boundaries(line, &line_runs).unwrap_or(line_runs);
                 let shaped_line = window.text_system().shape_line(
                     line.to_string().into(),
                     font_size,
@@ -3812,6 +3822,24 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 runs.extend(split_run_for_ime_underline(
                     run,
                     range.clone(),
+                    ime_marked_range.clone(),
+                    marked_run.underline,
+                ));
+            }
+            runs
+        } else if !is_empty && multi_line {
+            let mut runs = Vec::with_capacity(last_layout.visible_buffer_lines.len() + 2);
+            for (vi, &buffer_line) in last_layout.visible_buffer_lines.iter().enumerate() {
+                let line_start = last_layout.visible_line_byte_offsets[vi];
+                let line_len = display_text.slice_line(buffer_line).len();
+                let line_end = (line_start + line_len + 1).min(display_text.len());
+                let line_run = TextRun {
+                    len: line_end.saturating_sub(line_start),
+                    ..run.clone()
+                };
+                runs.extend(split_run_for_ime_underline(
+                    line_run,
+                    line_start..line_end,
                     ime_marked_range.clone(),
                     marked_run.underline,
                 ));
