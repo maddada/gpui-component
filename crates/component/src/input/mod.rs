@@ -3,7 +3,7 @@ mod content_type;
 mod input;
 mod token;
 pub use gpui_base::input::{
-    ActivateToken, InlineReplacement, InlineReplacementFrame, InlineReplacementMark,
+    ActivateToken, CodePanelStyle, InlineReplacement, InlineReplacementFrame, InlineReplacementMark,
     InlineReplacementUnderline, InlineToken, InlineTokenClickEvent, InlineTokenContext,
     InlineTokenError, InlineTokenHoverEvent, InlineTokenSpan, InputContent,
 };
