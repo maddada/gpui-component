@@ -1985,6 +1985,66 @@ impl<M: InputModeKind> TextElement<M> {
         folded_lines
     }
 
+    /// One rounded panel per code panel, from the top of its first visible row
+    /// to the bottom of its last, across the text's width and `inset_x` past it
+    /// on each side.
+    fn layout_code_panels(
+        &self,
+        original_x: Pixels,
+        bounds: &Bounds<Pixels>,
+        last_layout: &LastLayout,
+        cx: &App,
+    ) -> Vec<PaintQuad> {
+        let state = self.state.read(cx);
+        let Some(style) = state.code_panel_style.as_ref() else {
+            return Vec::new();
+        };
+        if state.code_panels.is_empty() || state.text.len() == 0 || state.masked {
+            return Vec::new();
+        }
+        let line_height = last_layout.line_height;
+        let mut spans: Vec<(usize, Pixels, Pixels)> = Vec::new();
+        let mut offset_y = last_layout.visible_top;
+        for (line, &buffer_line) in last_layout
+            .lines
+            .iter()
+            .zip(last_layout.visible_buffer_lines.iter())
+        {
+            let rows = line.wrapped_lines.len().max(1);
+            let height = rows * line_height;
+            let line_start = state.text.line_start_offset(buffer_line);
+            if let Some(index) = state
+                .code_panels
+                .iter()
+                .position(|range| range.start <= line_start && line_start <= range.end)
+            {
+                match spans.last_mut() {
+                    Some((last, _, bottom)) if *last == index => *bottom = offset_y + height,
+                    _ => spans.push((index, offset_y, offset_y + height)),
+                }
+            }
+            offset_y += height;
+        }
+        let width = bounds.size.width - last_layout.line_number_width;
+        spans
+            .into_iter()
+            .map(|(_, top, bottom)| {
+                let panel = Bounds::new(
+                    point(
+                        original_x + last_layout.line_number_width - style.inset_x,
+                        bounds.origin.y + top,
+                    ),
+                    size(width + style.inset_x * 2., bottom - top),
+                );
+                let quad = fill(panel, style.background).corner_radii(style.corner_radius);
+                match style.border {
+                    Some(color) => quad.border_widths(px(1.)).border_color(color),
+                    None => quad,
+                }
+            })
+            .collect()
+    }
+
     /// Paint fold icons using prepaint hitboxes.
     ///
     /// This handles:
@@ -3414,6 +3474,8 @@ pub(super) struct PrepaintState {
     /// Fold icon layout data
     fold_icon_layout: FoldIconLayout,
     folded_lines: FoldedLines,
+    /// The code panels behind their lines (`set_code_panels`).
+    code_panels: Vec<PaintQuad>,
     // Inline completion rendering data
     /// Shaped ghost lines to paint after cursor row (completion lines 2+)
     ghost_lines: Vec<ShapedLine>,
@@ -3855,6 +3917,19 @@ impl<M: InputModeKind> Element for TextElement<M> {
             .into_vec()
         };
 
+        // Lines inside a code panel draw in its font (`set_code_panels`).
+        let runs = match state.code_panel_style.as_ref() {
+            Some(code) if !is_empty && !state.masked && !state.code_panels.is_empty() => {
+                apply_code_panel_font(
+                    runs,
+                    last_layout.visible_range_offset.start,
+                    &state.code_panels,
+                    &code.font,
+                )
+            }
+            _ => runs,
+        };
+
         let document_colors = state
             .extras
             .document_color_swatches(&text, &last_layout.visible_range);
@@ -4180,6 +4255,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             window,
             cx,
         );
+        let code_panels = self.layout_code_panels(original_x, &bounds, &last_layout, cx);
         let ghost_rows = current_row.filter(|_| !ghost_lines.is_empty()).map(|row| {
             let display_map = &self.state.read(cx).display_map;
             let rows = display_map
@@ -4237,6 +4313,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             indent_guides_path,
             fold_icon_layout,
             folded_lines,
+            code_panels,
             ghost_first_line,
             ghost_lines,
             ghost_lines_height,
@@ -4290,6 +4367,9 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
         for background in std::mem::take(&mut prepaint.folded_lines.backgrounds) {
             window.paint_quad(background);
+        }
+        for panel in std::mem::take(&mut prepaint.code_panels) {
+            window.paint_quad(panel);
         }
 
         // Paint active line
@@ -4878,6 +4958,52 @@ fn split_runs_by_bg_segments(
     }
 
     result
+}
+
+/// Sets `font` on the runs of the bytes inside `panels`, splitting runs at
+/// panel edges. `start` is the buffer offset the first run begins at.
+fn apply_code_panel_font(
+    runs: Vec<TextRun>,
+    start: usize,
+    panels: &[Range<usize>],
+    font: &gpui::Font,
+) -> Vec<TextRun> {
+    // A panel covers its last line's newline too, so the row's end is drawn
+    // in the panel's font like the rest of it.
+    let inside = |offset: usize| {
+        panels
+            .iter()
+            .any(|range| range.start <= offset && offset <= range.end)
+    };
+    let mut out = Vec::with_capacity(runs.len() + panels.len() * 2);
+    let mut offset = start;
+    for run in runs {
+        let end = offset + run.len;
+        let mut cut = offset;
+        while cut < end {
+            let code = inside(cut);
+            // The next panel edge after `cut`, or the run's end.
+            let next = panels
+                .iter()
+                .flat_map(|range| [range.start, range.end + 1])
+                .filter(|edge| *edge > cut && *edge < end)
+                .min()
+                .unwrap_or(end);
+            let mut piece = run.clone();
+            piece.len = next - cut;
+            if code {
+                piece.font = gpui::Font {
+                    weight: run.font.weight,
+                    style: run.font.style,
+                    ..font.clone()
+                };
+            }
+            out.push(piece);
+            cut = next;
+        }
+        offset = end;
+    }
+    out
 }
 
 #[cfg(test)]

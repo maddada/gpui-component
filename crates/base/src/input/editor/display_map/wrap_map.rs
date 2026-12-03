@@ -139,6 +139,16 @@ impl WrapMap {
         self.wrapper.set_font(font, font_size, cx);
     }
 
+    /// Set the lines drawn in a code font. Returns whether the wrapping changed.
+    pub(super) fn set_code_font(
+        &mut self,
+        ranges: std::rc::Rc<[std::ops::Range<usize>]>,
+        font: Option<Font>,
+        cx: &mut App,
+    ) -> bool {
+        self.wrapper.set_code_font(ranges, font, cx)
+    }
+
     /// Ensure text is prepared (initializes wrapper if needed)
     pub(super) fn ensure_text_prepared(&mut self, text: &Rope, cx: &mut App) -> bool {
         self.wrapper.prepare_if_need(text, cx)

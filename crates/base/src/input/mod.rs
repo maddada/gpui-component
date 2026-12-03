@@ -51,6 +51,9 @@ pub use token_presentation::{
     InlineTokenClickEvent, InlineTokenClickListener, InlineTokenContext, InlineTokenHoverEvent,
     InlineTokenHoverListener, InlineTokenRenderer,
 };
+#[path = "base/code_panels.rs"]
+mod code_panels;
+pub use code_panels::CodePanelStyle;
 #[path = "base/kind.rs"]
 mod kind;
 #[path = "editor/language.rs"]

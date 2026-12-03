@@ -356,6 +356,12 @@ pub(crate) struct TextWrapper {
     inline_metrics: Rc<[(Range<usize>, Pixels)]>,
     /// Exact native widths avoid reshaping the same prefix when a drag crosses wrap thresholds.
     width_measurements: Rc<std::cell::RefCell<WidthMeasurements>>,
+    /// Whole lines drawn in a code font (`TextareaState::set_code_panels`), as
+    /// sorted, line-aligned byte ranges, and that font. Their rows wrap at the
+    /// widths of the font they are drawn in.
+    code_ranges: Rc<[Range<usize>]>,
+    code_font: Option<Font>,
+    code_width_measurements: Rc<std::cell::RefCell<WidthMeasurements>>,
     _initialized: bool,
 }
 
@@ -372,6 +378,9 @@ impl TextWrapper {
             lines: SumTree::new(&()),
             inline_metrics: Rc::from([]),
             width_measurements: Rc::default(),
+            code_ranges: Rc::from([]),
+            code_font: None,
+            code_width_measurements: Rc::default(),
             _initialized: false,
         }
     }
@@ -496,6 +505,26 @@ impl TextWrapper {
         self.update_all(&self.text.clone(), cx);
     }
 
+    /// Set the lines drawn in a code font, and that font. Rewraps every line
+    /// when either changes.
+    pub(crate) fn set_code_font(
+        &mut self,
+        ranges: Rc<[Range<usize>]>,
+        font: Option<Font>,
+        cx: &mut App,
+    ) -> bool {
+        if self.code_ranges == ranges && self.code_font == font {
+            return false;
+        }
+        if self.code_font != font {
+            self.code_width_measurements.borrow_mut().clear();
+        }
+        self.code_ranges = ranges;
+        self.code_font = font;
+        self.update_all(&self.text.clone(), cx);
+        true
+    }
+
     pub(crate) fn prepare_if_need(&mut self, text: &Rope, cx: &mut App) -> bool {
         if self._initialized {
             return false;
@@ -538,20 +567,44 @@ impl TextWrapper {
             .line_wrapper(self.font.clone(), self.font_size);
         let metrics = self.inline_metrics.clone();
         let measurements = self.width_measurements.clone();
+        let code_measurements = self.code_width_measurements.clone();
         if !reuse_widths {
             measurements.borrow_mut().clear();
+            code_measurements.borrow_mut().clear();
         }
         let text_system = gpui::WindowTextSystem::new(cx.text_system().clone());
-        let font = self.font.clone();
+        let base_font = self.font.clone();
         let font_size = self.font_size;
         let wrapping_indent = self.wrapping_indent;
-        let tab_stop = tab_stop_width(&text_system, &font, font_size, self.tab_size);
+        let base_tab_stop = tab_stop_width(&text_system, &base_font, font_size, self.tab_size);
+        let code_ranges = self.code_ranges.clone();
+        let code_font = self.code_font.clone();
+        let code_tab_stop = code_font
+            .as_ref()
+            .map(|font| tab_stop_width(&text_system, font, font_size, self.tab_size));
+        let mut code_line_wrapper = code_font
+            .as_ref()
+            .map(|font| cx.text_system().line_wrapper(font.clone(), font_size));
         self.update_lines(
             changed_text,
             range,
             new_text,
             reuse_widths,
             &mut |line_str, wrap_width, line_start| {
+                let code = code_font.is_some()
+                    && code_ranges
+                        .iter()
+                        .any(|range| range.start <= line_start && line_start <= range.end);
+                let (font, tab_stop, measurements) = match (&code_font, code_tab_stop) {
+                    (Some(font), Some(tab_stop)) if code => {
+                        (font.clone(), tab_stop, &code_measurements)
+                    }
+                    _ => (base_font.clone(), base_tab_stop, &measurements),
+                };
+                let line_wrapper = match code_line_wrapper.as_mut() {
+                    Some(wrapper) if code => wrapper,
+                    _ => &mut line_wrapper,
+                };
                 let mut fragments = Vec::new();
                 let mut offset = 0;
                 let first = metrics.partition_point(|(r, _)| r.end <= line_start);

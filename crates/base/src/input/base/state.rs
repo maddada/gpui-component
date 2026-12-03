@@ -560,6 +560,9 @@ pub struct InputBaseState<M: InputModeKind> {
     projected_editor_style: InputEditorStyle,
     pub(super) fold_placeholder_renderer: Option<FoldPlaceholderRenderer>,
     pub(super) fold_background: Option<Hsla>,
+    /// Lines drawn as code (`set_code_panels`): line-aligned byte ranges.
+    pub(super) code_panels: std::rc::Rc<[Range<usize>]>,
+    pub(super) code_panel_style: Option<super::CodePanelStyle>,
     accessibility: Option<InputAccessibility>,
     /// What paints in place of Base's editor scrollbar, when a consumer
     /// supplies its own.
@@ -1088,6 +1091,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             projected_editor_style: InputEditorStyle::default(),
             fold_placeholder_renderer: None,
             fold_background: None,
+            code_panels: std::rc::Rc::from([]),
+            code_panel_style: None,
             accessibility: None,
             scrollbar_renderer: None,
             diagnostic_popover: None,

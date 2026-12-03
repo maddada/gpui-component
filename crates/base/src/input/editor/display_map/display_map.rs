@@ -259,6 +259,19 @@ impl DisplayMap {
         self.rebuild_fold_projection();
     }
 
+    /// Set the whole lines drawn in a code font (line-aligned byte ranges), and
+    /// that font, so their rows wrap at its widths.
+    pub(crate) fn set_code_font(
+        &mut self,
+        ranges: std::rc::Rc<[std::ops::Range<usize>]>,
+        font: Option<Font>,
+        cx: &mut App,
+    ) {
+        if self.wrap_map.set_code_font(ranges, font, cx) {
+            self.rebuild_fold_projection();
+        }
+    }
+
     /// Ensure text is prepared (initializes wrapper if needed)
     pub fn ensure_text_prepared(&mut self, text: &Rope, cx: &mut App) {
         let did_initialize = self.wrap_map.ensure_text_prepared(text, cx);
