@@ -537,10 +537,22 @@ impl gpui_base::input::HighlightStyleResolver for HighlightTheme {
 pub type LanguageParserFactory =
     Arc<dyn Fn() -> Result<(tree_sitter::Parser, tree_sitter::Language)> + Send + Sync>;
 
+/// Told the name of every language lookup that found nothing, so an application can fetch a
+/// grammar it does not build in (for example a download on first use) and [`register`] it; the
+/// [`generation`] change then re-highlights what was drawn plain.
+///
+/// It runs on whichever thread asked, possibly while drawing and once per lookup, so it must be
+/// quick and must not call back into the registry's lookups.
+///
+/// [`register`]: LanguageRegistry::register
+/// [`generation`]: LanguageRegistry::generation
+pub type MissingLanguageHandler = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Registry for code highlighter languages.
 pub struct LanguageRegistry {
     languages: Mutex<HashMap<SharedString, GrammarConfig>>,
     parser_factories: Mutex<HashMap<SharedString, LanguageParserFactory>>,
+    missing_language_handler: Mutex<Option<MissingLanguageHandler>>,
     /// Bumped by every registration; see [`Self::generation`].
     generation: AtomicU64,
 }
@@ -555,6 +567,7 @@ impl LanguageRegistry {
                     .collect(),
             ),
             parser_factories: Mutex::new(HashMap::new()),
+            missing_language_handler: Mutex::new(None),
             generation: AtomicU64::new(0),
         });
         &INSTANCE
@@ -579,6 +592,12 @@ impl LanguageRegistry {
             .unwrap()
             .insert(lang.to_string().into(), factory);
         self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Sets the handler told about every language name that resolves to nothing, replacing any
+    /// earlier one. See [`MissingLanguageHandler`].
+    pub fn on_missing_language(&self, handler: MissingLanguageHandler) {
+        *self.missing_language_handler.lock().unwrap() = Some(handler);
     }
 
     /// A counter that changes whenever a language or parser factory is
@@ -653,11 +672,21 @@ impl LanguageRegistry {
 
     /// Returns the language configuration for the given language name.
     pub fn language(&self, name: &str) -> Option<GrammarConfig> {
-        let languages = self.languages.lock().unwrap();
-        languages.get(name).cloned().or_else(|| {
-            languages::Language::from_name(name)
-                .and_then(|language| languages.get(language.name()).cloned())
-        })
+        let found = {
+            let languages = self.languages.lock().unwrap();
+            languages.get(name).cloned().or_else(|| {
+                languages::Language::from_name(name)
+                    .and_then(|language| languages.get(language.name()).cloned())
+            })
+        };
+        if found.is_none() {
+            // Cloned out first, so the handler runs with no registry lock held and may register.
+            let handler = self.missing_language_handler.lock().unwrap().clone();
+            if let Some(handler) = handler {
+                handler(name);
+            }
+        }
+        found
     }
 }
 
@@ -670,6 +699,7 @@ mod tests {
         let registry = super::LanguageRegistry {
             languages: std::sync::Mutex::new(std::collections::HashMap::new()),
             parser_factories: std::sync::Mutex::new(std::collections::HashMap::new()),
+            missing_language_handler: std::sync::Mutex::new(None),
             generation: std::sync::atomic::AtomicU64::new(0),
         };
         registry.register("json", &GrammarConfig::plain("canonical"));
@@ -694,6 +724,7 @@ mod tests {
         let registry = super::LanguageRegistry {
             languages: std::sync::Mutex::new(std::collections::HashMap::new()),
             parser_factories: std::sync::Mutex::new(std::collections::HashMap::new()),
+            missing_language_handler: std::sync::Mutex::new(None),
             generation: std::sync::atomic::AtomicU64::new(0),
         };
         registry.register("typescript", &GrammarConfig::plain("typescript"));
