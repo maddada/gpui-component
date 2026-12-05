@@ -11,9 +11,9 @@ use gpui::{
     Anchor, App, Axis, Background, BorderStyle, Bounds, ContentMask, CursorStyle, Edges, Element,
     ElementId, EntityId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
     IntoElement, IsZero, LayoutId, ListState, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Pixels, Point, Position, ScrollHandle, ScrollEvent, Size, Style,
-    TouchDragEvent, TouchPhase, UniformListScrollHandle, Window, fill, point,
-    prelude::FluentBuilder, px, relative, size,
+    PaintQuad, Pixels, Point, Position, ScrollEvent, ScrollHandle, Size, Style, TouchDragEvent,
+    TouchPhase, UniformListScrollHandle, Window, fill, point, prelude::FluentBuilder, px, relative,
+    size,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -832,6 +832,8 @@ pub struct Scrollbar {
     /// being dragged for some complex interactions for reducing CPU usage.
     max_fps: usize,
     styles: ScrollbarStyles,
+    /// See [`Scrollbar::widen_on_bar_hover`].
+    widen_on_bar_hover: bool,
 }
 
 impl Scrollbar {
@@ -847,6 +849,7 @@ impl Scrollbar {
             mode: None,
             scroll_handle: Rc::new(scroll_handle.clone()),
             max_fps: 120,
+            widen_on_bar_hover: false,
             scroll_size: None,
             live_scroll_size: None,
             host_scroll_time: None,
@@ -914,6 +917,13 @@ impl Scrollbar {
     /// bar's area, from the pointer being on it, and while it is dragged.
     pub fn shown_by_host_scroll(mut self, scrolled_at: Option<Instant>) -> Self {
         self.host_scroll_time = Some(scrolled_at);
+        self
+    }
+
+    /// Style the thumb as hovered while the pointer is anywhere on the bar's strip, not only on
+    /// the thumb, so a thin bar widens as the pointer comes near it.
+    pub fn widen_on_bar_hover(mut self) -> Self {
+        self.widen_on_bar_hover = true;
         self
     }
 
@@ -1158,6 +1168,9 @@ impl Scrollbar {
         &self,
         cx: &App,
     ) -> (Background, Hsla, Hsla, Pixels, Pixels, Pixels, Pixels) {
+        if self.widen_on_bar_hover {
+            return self.style_for_hovered_thumb(cx);
+        }
         let theme = cx.theme();
         let global = theme.scrollbar.styles();
         let (track, border) = self.resolve_track(
