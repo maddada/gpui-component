@@ -6,11 +6,11 @@ use gpui::{
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
     relative, rems,
 };
-pub use gpui_base::TooltipDefaults;
 use gpui_base::{
     Root, Tooltip as BaseTooltip, TooltipOverlay as BaseTooltipOverlay,
     TooltipRequest as BaseTooltipRequest, TooltipTransition as BaseTooltipTransition,
 };
+pub use gpui_base::{TooltipDefaults, TooltipNativeCover};
 
 pub use gpui_base::ManagedTooltipPlacement;
 
