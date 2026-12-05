@@ -220,8 +220,8 @@ pub use toggle::{Toggle, ToggleStyles};
 pub use toggle_group::ToggleGroup;
 pub use toolbar::{Toolbar, ToolbarGroup};
 pub use tooltip::{
-    ManagedTooltipPlacement, Tooltip, TooltipDefaults, TooltipNativeCover, TooltipOverlay,
-    TooltipPositioner, TooltipRequest, TooltipTransition,
+    ManagedTooltipPlacement, Tooltip, TooltipDefaults, TooltipOverlay, TooltipPositioner,
+    TooltipRequest, TooltipTransition,
 };
 pub use touch_selection::{SelectionEdge, TouchHandle, TouchSelectionSnapshot};
 pub use tree::{Tree, TreeEntry, TreeEntryState, TreeEvent, TreeItem, TreeState};

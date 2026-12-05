@@ -3,10 +3,11 @@ use std::{rc::Rc, time::Duration};
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, DispatchPhase, Display, Div, Edges, Element,
     ElementId, Entity, Global, GlobalElementId, Half as _, InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Position,
-    Render, RenderOnce, Role, ScrollEvent, Size, Stateful, StatefulInteractiveElement, Style,
-    Styled, Task, Window, canvas, deferred, div, native_occlusion_row_gap,
-    nudge_out_of_native_occlusions, point, prelude::FluentBuilder as _, px,
+    IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent, NativeViewCover, ParentElement, Pixels,
+    Point, Position, Render, RenderOnce, Role, ScrollEvent, Size, Stateful,
+    StatefulInteractiveElement, Style, Styled, Task, Window, canvas, deferred, div,
+    native_occlusion_row_gap, nudge_out_of_native_occlusions, point, prelude::FluentBuilder as _,
+    px,
 };
 
 use crate::{
@@ -16,9 +17,6 @@ use crate::{
 
 const TOOLTIP_PRIORITY: usize = 200;
 const WINDOW_MARGIN: Pixels = px(4.);
-/// The narrowest room between native views a tooltip wraps into; on a narrower row it covers them
-/// instead, when the app can ([`TooltipNativeCover`]).
-const MIN_WRAP_ROOM: Pixels = px(120.);
 
 type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 type TooltipRenderer = Rc<dyn Fn(AnyView, TooltipTransition, &mut Window, &mut App) -> AnyElement>;
@@ -239,33 +237,6 @@ impl TooltipDefaults {
 impl Default for TooltipDefaults {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// Ghostex: lets an in-window tooltip draw over the native child views (embedded web pages) it
-/// would otherwise have to fit between. The app installs it once; the overlay calls it from
-/// prepaint with the tooltip's window bounds on every frame it covers one, and the app steps the
-/// covered pages aside for that frame (the desktop shows each one's latest picture instead).
-///
-/// CDXC:Tooltips 2026-12-05 WHY: with the sidebar collapsed beside a web page, the rail's
-/// tooltips came out one letter a line (Linux, the user's screenshot): an in-window tooltip
-/// wrapped into the room between native views on its row, which there is the rail's own width.
-/// On a row too narrow to read in, the tooltip now keeps its placement and covers the page, as
-/// every other piece drawn over a page does (CDXC:CefRuntime 2026-11-29 in the desktop's
-/// `element/page_cover.rs`); a row with readable room still wraps into it and dodges the views.
-#[derive(Clone)]
-pub struct TooltipNativeCover(Rc<dyn Fn(Bounds<Pixels>, &mut Window)>);
-
-impl Global for TooltipNativeCover {}
-
-impl TooltipNativeCover {
-    pub fn new(cover: impl Fn(Bounds<Pixels>, &mut Window) + 'static) -> Self {
-        Self(Rc::new(cover))
-    }
-
-    /// Installs this hook for the whole application.
-    pub fn install(self, cx: &mut App) {
-        cx.set_global(self);
     }
 }
 
@@ -730,11 +701,9 @@ impl Render for TooltipOverlay {
         };
         let gap = native_occlusion_row_gap(trigger_bounds, occlusions, window.viewport_size());
         let mut room = gap.end - gap.start - WINDOW_MARGIN * 2.;
-        // Too narrow to read in (the rail beside a page, CDXC:Tooltips 2026-12-05 on
-        // `TooltipNativeCover`): take the window's width and cover the views instead.
-        let cover = (room < MIN_WRAP_ROOM)
-            .then(|| cx.try_global::<TooltipNativeCover>().cloned())
-            .flatten();
+        // Too narrow to read in (the rail beside a page, CDXC:Tooltips 2026-12-05 on gpui's
+        // `NativeViewCover`): take the window's width and cover the views instead.
+        let cover = NativeViewCover::for_room(room, cx);
         if cover.is_some() {
             room = window.viewport_size().width - WINDOW_MARGIN * 2.;
         }
@@ -834,7 +803,7 @@ struct TooltipOverlayPositioner {
     /// The tooltip's view, handed to the window's tooltip presenter when one is set.
     view: Option<AnyView>,
     /// Set when the tooltip covers the native views it overlaps instead of moving out of them.
-    cover: Option<TooltipNativeCover>,
+    cover: Option<NativeViewCover>,
 }
 
 impl IntoElement for TooltipOverlayPositioner {
@@ -924,13 +893,7 @@ impl Element for TooltipOverlayPositioner {
         let tooltip_bounds = if window.tooltip_presenter_active() {
             tooltip_bounds
         } else if let Some(cover) = self.cover.as_ref() {
-            if window
-                .native_occlusions()
-                .iter()
-                .any(|region| region.intersects(&tooltip_bounds))
-            {
-                (cover.0)(tooltip_bounds, window);
-            }
+            cover.cover_overlapped(tooltip_bounds, window);
             tooltip_bounds
         } else {
             nudge_out_of_native_occlusions(
