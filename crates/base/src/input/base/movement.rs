@@ -5,9 +5,9 @@ use sum_tree::Bias;
 use crate::actions::{SelectLeft, SelectRight};
 use crate::input::{
     InputBaseState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight,
-    MoveToEnd, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveUp, RopeExt as _,
-    SelectToNextWordEnd, SelectToPreviousWordStart, cursor::CursorSelection,
-    display_map::is_rtl_paragraph,
+    MoveToEnd, MoveToEndOfParagraph, MoveToNextWord, MoveToPreviousWord, MoveToStart,
+    MoveToStartOfParagraph, MoveUp, RopeExt as _, SelectToNextWordEnd, SelectToPreviousWordStart,
+    cursor::CursorSelection, display_map::is_rtl_paragraph,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -543,7 +543,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub(super) fn home(&mut self, _: &MoveHome, window: &mut Window, cx: &mut Context<Self>) {
         self.move_all_cursors(
             |s, sel| {
-                let offset = s.start_of_line_at(sel.cursor_offset(), s.line_end_affinity_for(sel));
+                let offset =
+                    s.visual_line_start_at(sel.cursor_offset(), s.line_end_affinity_for(sel));
                 (offset, s.preferred_column_for(offset), false)
             },
             Some(MoveDirection::Up),
@@ -552,10 +553,47 @@ impl<M: InputModeKind> InputBaseState<M> {
         );
     }
 
+    /// Ctrl+A on macOS: the start of the whole line, past soft wraps.
+    pub(super) fn move_to_start_of_paragraph(
+        &mut self,
+        _: &MoveToStartOfParagraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_all_cursors(
+            |s, sel| {
+                let offset = s.paragraph_start_at(sel.cursor_offset());
+                (offset, s.preferred_column_for(offset), false)
+            },
+            Some(MoveDirection::Up),
+            window,
+            cx,
+        );
+    }
+
+    /// Ctrl+E on macOS: the end of the whole line, past soft wraps.
+    pub(super) fn move_to_end_of_paragraph(
+        &mut self,
+        _: &MoveToEndOfParagraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_all_cursors(
+            |s, sel| {
+                let offset = s.paragraph_end_at(sel.cursor_offset());
+                (offset, s.preferred_column_for(offset), true)
+            },
+            Some(MoveDirection::Down),
+            window,
+            cx,
+        );
+    }
+
     pub(super) fn end(&mut self, _: &MoveEnd, window: &mut Window, cx: &mut Context<Self>) {
         self.move_all_cursors(
             |s, sel| {
-                let offset = s.end_of_line_at(sel.cursor_offset(), s.line_end_affinity_for(sel));
+                let offset =
+                    s.visual_line_end_at(sel.cursor_offset(), s.line_end_affinity_for(sel));
                 // The caret belongs at the end of the visual row it is on.
                 (offset, s.preferred_column_for(offset), true)
             },

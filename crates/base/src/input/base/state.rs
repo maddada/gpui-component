@@ -120,6 +120,10 @@ actions!(
         Redo,
         MoveToStartOfLine,
         MoveToEndOfLine,
+        MoveToStartOfParagraph,
+        MoveToEndOfParagraph,
+        SelectToStartOfParagraph,
+        SelectToEndOfParagraph,
         MoveToStart,
         MoveToEnd,
         MoveToPreviousWord,
@@ -176,6 +180,59 @@ pub(super) const CONTEXT: &str = "Input";
 pub struct MacTextKeys(pub bool);
 
 impl gpui::Global for MacTextKeys {}
+
+/// The system's text replacements (macOS System Settings > Keyboard > Text Replacements), which
+/// every multi-line text field that is not a code editor applies when a shortcut is followed by a
+/// space or punctuation, as AppKit text views do. The host reads them from the platform and sets
+/// this global; without it nothing is replaced.
+///
+/// CDXC:SessionChat 2026-12-08 WHY: #1411, `--` and `->` replacements set in macOS applied in every other app but not in the chat box: GPUI's view is a plain `NSTextInputClient`, which AppKit never runs text checking for, so the input applies them itself.
+#[derive(Clone, Default)]
+pub struct TextReplacements {
+    /// `(shortcut, phrase)`, longest shortcut first.
+    entries: Vec<(String, String)>,
+}
+
+impl TextReplacements {
+    /// Builds the table from `(shortcut, phrase)` pairs; empty shortcuts are dropped.
+    pub fn new(entries: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut entries: Vec<(String, String)> = entries
+            .into_iter()
+            .filter(|(shortcut, phrase)| !shortcut.is_empty() && shortcut != phrase)
+            .collect();
+        entries.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        entries.dedup_by(|a, b| a.0 == b.0);
+        Self { entries }
+    }
+
+    /// Whether the table holds no replacements.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The replacement for the text just before the caret, when `typed` ends a word: the byte
+    /// length of the shortcut at the end of `before` and its phrase. The shortcut must start the
+    /// text or follow whitespace or an opening bracket or quote.
+    pub fn replacement_for<'a>(&'a self, before: &str, typed: &str) -> Option<(usize, &'a str)> {
+        let mut typed_chars = typed.chars();
+        let trigger = typed_chars.next()?;
+        if typed_chars.next().is_some()
+            || !(trigger.is_whitespace() || matches!(trigger, '.' | ',' | ';' | ':' | '!' | '?'))
+        {
+            return None;
+        }
+        self.entries.iter().find_map(|(shortcut, phrase)| {
+            let head = before.strip_suffix(shortcut.as_str())?;
+            let starts_word = head.chars().next_back().is_none_or(|previous| {
+                previous.is_whitespace()
+                    || matches!(previous, '(' | '[' | '{' | '"' | '\'' | '“' | '‘')
+            });
+            starts_word.then_some((shortcut.len(), phrase.as_str()))
+        })
+    }
+}
+
+impl gpui::Global for TextReplacements {}
 
 fn key<A: gpui::Action>(keystrokes: &'static str, action: A) -> KeyBinding {
     KeyBinding::new(keystrokes, action, Some(CONTEXT))
@@ -274,8 +331,8 @@ pub(crate) fn init(cx: &mut App) {
         (!mac, key("ctrl-shift-end", SelectToEnd)),
         (true, key("shift-home", SelectToStartOfLine)),
         (true, key("shift-end", SelectToEndOfLine)),
-        (mac, key("ctrl-shift-a", SelectToStartOfLine)),
-        (mac, key("ctrl-shift-e", SelectToEndOfLine)),
+        (mac, key("ctrl-shift-a", SelectToStartOfParagraph)),
+        (mac, key("ctrl-shift-e", SelectToEndOfParagraph)),
         (mac, key("shift-cmd-left", SelectToStartOfLine)),
         (mac, key("shift-cmd-right", SelectToEndOfLine)),
         (
@@ -294,9 +351,9 @@ pub(crate) fn init(cx: &mut App) {
         (!mac, key("ctrl-x", Cut)),
         (mac, key("cmd-v", Paste)),
         (!mac, key("ctrl-v", Paste)),
-        (mac, key("ctrl-a", MoveHome)),
+        (mac, key("ctrl-a", MoveToStartOfParagraph)),
         (mac, key("cmd-left", MoveHome)),
-        (mac, key("ctrl-e", MoveEnd)),
+        (mac, key("ctrl-e", MoveToEndOfParagraph)),
         (mac, key("cmd-right", MoveEnd)),
         (mac, key("cmd-z", Undo)),
         (mac, key("cmd-shift-z", Redo)),
@@ -1918,7 +1975,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.undo_manager.break_transaction_coalescing();
         self.select_all_cursors_to(
-            |s, sel| s.start_of_line_at(sel.cursor_offset(), s.line_end_affinity_for(sel)),
+            |s, sel| s.visual_line_start_at(sel.cursor_offset(), s.line_end_affinity_for(sel)),
             cx,
         );
     }
@@ -1933,10 +1990,36 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.select_all_cursors_to_with_affinity(
             |s, sel| {
                 (
-                    s.end_of_line_at(sel.cursor_offset(), s.line_end_affinity_for(sel)),
+                    s.visual_line_end_at(sel.cursor_offset(), s.line_end_affinity_for(sel)),
                     true,
                 )
             },
+            false,
+            cx,
+        );
+    }
+
+    /// Ctrl+Shift+A on macOS: extend to the start of the whole line, past soft wraps.
+    pub(super) fn select_to_start_of_paragraph(
+        &mut self,
+        _: &SelectToStartOfParagraph,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.undo_manager.break_transaction_coalescing();
+        self.select_all_cursors_to(|s, sel| s.paragraph_start_at(sel.cursor_offset()), cx);
+    }
+
+    /// Ctrl+Shift+E on macOS: extend to the end of the whole line, past soft wraps.
+    pub(super) fn select_to_end_of_paragraph(
+        &mut self,
+        _: &SelectToEndOfParagraph,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.undo_manager.break_transaction_coalescing();
+        self.select_all_cursors_to_with_affinity(
+            |s, sel| (s.paragraph_end_at(sel.cursor_offset()), true),
             false,
             cx,
         );
@@ -2063,6 +2146,66 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         logical_end
+    }
+
+    /// The start of the row the caret is drawn on, for Cmd+Left, Home and Cmd+Backspace.
+    ///
+    /// A soft-wrapped text field (not a code editor) answers the visual row's start every time,
+    /// as AppKit's `moveToBeginningOfLine:` and a browser `<textarea>` do; a code editor keeps
+    /// [`Self::start_of_line_at`]'s two-step visual-then-logical walk.
+    ///
+    /// CDXC:SessionChat 2026-12-08 WHY: #1411, Cmd+Right in a wrapped chat-box paragraph jumped to the end of the paragraph instead of the end of the line the caret is on, unlike every other macOS text field. Ctrl+A and Ctrl+E stay on the whole line (`paragraph_start_at`), the user's 2026-09-08 terminal-chord decision.
+    pub(super) fn visual_line_start_at(&self, offset: usize, line_end_affinity: bool) -> usize {
+        match self.soft_wrapped_row_range(offset, line_end_affinity) {
+            Some(range) => range.start,
+            None => self.start_of_line_at(offset, line_end_affinity),
+        }
+    }
+
+    /// The end of the row the caret is drawn on; see [`Self::visual_line_start_at`].
+    pub(super) fn visual_line_end_at(&self, offset: usize, line_end_affinity: bool) -> usize {
+        match self.soft_wrapped_row_range(offset, line_end_affinity) {
+            Some(range) => range.end,
+            None => self.end_of_line_at(offset, line_end_affinity),
+        }
+    }
+
+    /// The byte range of the visual row `offset` is drawn on, in a soft-wrapped multi-line field
+    /// that is not a code editor.
+    fn soft_wrapped_row_range(
+        &self,
+        offset: usize,
+        line_end_affinity: bool,
+    ) -> Option<Range<usize>> {
+        if self.is_single_line() || !self.soft_wrap || self.is_code_editor() {
+            return None;
+        }
+        let row = self.text.offset_to_point(offset).row;
+        let logical_start = self.text.line_start_offset(row);
+        let wrap_point = self
+            .display_map
+            .offset_to_wrap_display_point_with_affinity(offset, line_end_affinity);
+        let line = self.display_map.line(row)?;
+        let range = line.wrapped_lines.get(wrap_point.local_row)?;
+        Some(logical_start + range.start..logical_start + range.end)
+    }
+
+    /// The start of the whole (logical) line holding `offset`, ignoring soft wraps.
+    pub(super) fn paragraph_start_at(&self, offset: usize) -> usize {
+        if self.is_single_line() {
+            return 0;
+        }
+        self.text
+            .line_start_offset(self.text.offset_to_point(offset).row)
+    }
+
+    /// The end of the whole (logical) line holding `offset`, ignoring soft wraps.
+    pub(super) fn paragraph_end_at(&self, offset: usize) -> usize {
+        if self.is_single_line() {
+            return self.text.len();
+        }
+        self.text
+            .line_end_offset(self.text.offset_to_point(offset).row)
     }
 
     /// Get indent string of next line.
@@ -2389,7 +2532,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             true,
             EditIntent::Atomic,
             |s, offset| {
-                let mut start = s.start_of_line_at(offset, s.line_end_affinity_at(offset));
+                let mut start = s.visual_line_start_at(offset, s.line_end_affinity_at(offset));
                 if start == offset {
                     start = start.saturating_sub(1);
                 }
@@ -2410,7 +2553,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             true,
             EditIntent::Atomic,
             |s, offset| {
-                let mut end = s.end_of_line_at(offset, s.line_end_affinity_at(offset));
+                let mut end = s.visual_line_end_at(offset, s.line_end_affinity_at(offset));
                 if end == offset {
                     end = (end + 1).clamp(0, s.text.len());
                 }
@@ -4420,6 +4563,38 @@ impl<M: InputModeKind> InputBaseState<M> {
         ))
     }
 
+    /// Where a system text replacement applies to a keystroke typed at a collapsed caret: the
+    /// shortcut's start and the text that replaces it and `new_text` (see [`TextReplacements`]).
+    fn text_replacement_target(
+        &self,
+        range: &Range<usize>,
+        new_text: &str,
+        at_selection: bool,
+        cx: &App,
+    ) -> Option<(usize, String)> {
+        if !at_selection
+            || !range.is_empty()
+            || self.ime_marked_range.is_some()
+            || self.silent_replace_text
+            || self.replaying_history
+            || self.masked
+            || self.is_code_editor()
+            || !self.selections.is_single()
+        {
+            return None;
+        }
+        let replacements = cx.try_global::<TextReplacements>()?;
+        if replacements.is_empty() {
+            return None;
+        }
+        let line_start = self
+            .text
+            .line_start_offset(self.text.offset_to_point(range.start).row);
+        let before = self.text.slice(line_start..range.start).to_string();
+        let (shortcut_len, phrase) = replacements.replacement_for(&before, new_text)?;
+        Some((range.start - shortcut_len, format!("{phrase}{new_text}")))
+    }
+
     /// Replace text in range in silent.
     ///
     /// This will not trigger any UI interaction, such as auto-completion.
@@ -4891,7 +5066,21 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 if let Some(intent) = requested_intent {
                     self.undo_manager.set_pending_intent(intent);
                 }
-                if let Some((open_len, closer)) = self.auto_close_target(&range, new_text) {
+                if let Some((shortcut_start, replacement)) =
+                    self.text_replacement_target(&range, new_text, range_utf16.is_none(), cx)
+                {
+                    // The shortcut and the typed space become the phrase and the space in one
+                    // edit, so a single Undo brings the shortcut back.
+                    self.undo_manager.set_pending_intent(EditIntent::Atomic);
+                    let cursor = shortcut_start + replacement.len();
+                    self.replace_text_in_ranges(
+                        &[(shortcut_start..range.end, replacement)],
+                        window,
+                        cx,
+                    );
+                    self.set_cursor_to(cursor);
+                    self.update_preferred_column();
+                } else if let Some((open_len, closer)) = self.auto_close_target(&range, new_text) {
                     // One edit keeps the pair atomic even at undo coalescing limits.
                     let replacement = format!("{new_text}{closer}");
                     self.replace_text_in_ranges(&[(range.clone(), replacement)], window, cx);
@@ -5414,6 +5603,10 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
             .on_action(window.listener_for(&entity, InputBaseState::on_action_select_all))
             .on_action(window.listener_for(&entity, InputBaseState::select_to_start_of_line))
             .on_action(window.listener_for(&entity, InputBaseState::select_to_end_of_line))
+            .on_action(window.listener_for(&entity, InputBaseState::select_to_start_of_paragraph))
+            .on_action(window.listener_for(&entity, InputBaseState::select_to_end_of_paragraph))
+            .on_action(window.listener_for(&entity, InputBaseState::move_to_start_of_paragraph))
+            .on_action(window.listener_for(&entity, InputBaseState::move_to_end_of_paragraph))
             .on_action(window.listener_for(&entity, InputBaseState::visual_select_to_previous_word))
             .on_action(window.listener_for(&entity, InputBaseState::visual_select_to_next_word))
             .on_action(window.listener_for(&entity, InputBaseState::home))
