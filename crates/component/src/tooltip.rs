@@ -75,8 +75,9 @@ fn tooltip_backdrop(window: &mut Window, cx: &mut App) -> Option<gpui::AnyElemen
 /// Ghostex: the corner radius of every tooltip bubble, in a frosted window or not.
 ///
 /// CDXC:Tooltips 2026-10-05 DECISION:
-/// User: "Please make the tooltips in this app all have rounded corners, not square ones." One radius for every tooltip, the 8px the app's menus and popovers already use, replacing the theme's 2px radius (which read as square) and the 5px and 7px values individual tooltips carried. Supersedes the 2026-06-30 5px radius of the React tooltips. Callers must not set their own `.rounded(..)` on a tooltip.
-pub const TOOLTIP_RADIUS: f32 = 8.;
+/// User: "Please make the tooltips in this app all have rounded corners, not square ones." One radius for every tooltip, the one the app's menus and popovers use, replacing the theme's 2px radius (which read as square) and the 5px and 7px values individual tooltips carried. Supersedes the 2026-06-30 5px radius of the React tooltips. Callers must not set their own `.rounded(..)` on a tooltip.
+/// 2026-12-09, User picked "Corners: move these to 6 and 10?" on Ghostex's UI consistency page ("Tooltips are 8 px, menus beside them 10"): tooltips take the menus' 10px (Ghostex's `UI_RADIUS_PANEL`).
+pub const TOOLTIP_RADIUS: f32 = 10.;
 
 /// Ghostex: the corner radius of a tooltip bubble drawn in a frosted window (the same as every tooltip's).
 pub const FROSTED_TOOLTIP_RADIUS: f32 = TOOLTIP_RADIUS;
