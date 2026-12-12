@@ -653,11 +653,46 @@ pub trait ManagedTooltipExt: StatefulInteractiveElement + crate::ElementExt + Si
         self.managed_tooltip_with_configuration(placement, Some(show_delay), None, build_tooltip)
     }
 
+    /// Ghostex: a managed tooltip whose trigger does nothing when pressed (an info icon), so a
+    /// press leaves the tooltip showing instead of dismissing it.
+    fn managed_tooltip_staying_on_press(
+        self,
+        placement: ManagedTooltipPlacement,
+        discrete_show_delay: Option<Duration>,
+        show_delay: Option<Duration>,
+        build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+    ) -> Self {
+        self.managed_tooltip_with_options(
+            placement,
+            discrete_show_delay,
+            show_delay,
+            true,
+            build_tooltip,
+        )
+    }
+
     fn managed_tooltip_with_configuration(
         self,
         placement: ManagedTooltipPlacement,
         discrete_show_delay: Option<Duration>,
         show_delay: Option<Duration>,
+        build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+    ) -> Self {
+        self.managed_tooltip_with_options(
+            placement,
+            discrete_show_delay,
+            show_delay,
+            false,
+            build_tooltip,
+        )
+    }
+
+    fn managed_tooltip_with_options(
+        self,
+        placement: ManagedTooltipPlacement,
+        discrete_show_delay: Option<Duration>,
+        show_delay: Option<Duration>,
+        stays_on_press: bool,
         build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
     ) -> Self {
         let build_tooltip = Rc::new(build_tooltip);
@@ -666,7 +701,8 @@ pub trait ManagedTooltipExt: StatefulInteractiveElement + crate::ElementExt + Si
         let request = move |bounds: Bounds<Pixels>| {
             let build = build_tooltip.clone();
             let request = BaseTooltipRequest::new(bounds, move |window, cx| build(window, cx))
-                .managed_placement(placement);
+                .managed_placement(placement)
+                .with_stays_on_press(stays_on_press);
             let request = match show_delay {
                 Some(delay) => request.with_show_delay(delay),
                 None => request,
@@ -700,6 +736,9 @@ pub trait ManagedTooltipExt: StatefulInteractiveElement + crate::ElementExt + Si
             }
         })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            if stays_on_press {
+                return;
+            }
             if let Some(overlay) = Root::tooltip_overlay(window, cx) {
                 let trigger = request(trigger_bounds_cell.get());
                 overlay.update(cx, |overlay, cx| overlay.press(trigger, cx));
