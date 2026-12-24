@@ -14,6 +14,7 @@ mod accordion;
 pub mod actions;
 mod alert_dialog;
 pub mod animation;
+pub mod mark_letters;
 mod key_binding;
 #[doc(hidden)]
 pub mod async_util;

@@ -26,6 +26,8 @@ pub(crate) mod actions {
     pub use gpui_base::actions::*;
 }
 
+pub use gpui_base::mark_letters;
+
 pub mod accordion;
 pub mod alert;
 pub mod attachment;

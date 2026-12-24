@@ -2875,6 +2875,12 @@ impl<M: InputModeKind> TextElement<M> {
                     cx,
                 );
             }
+            InlineReplacementMark::LetteredIcon {
+                path,
+                color,
+                letters,
+                ..
+            } => letters.paint(path.clone(), bounds, *color, window, cx),
         }
     }
 
