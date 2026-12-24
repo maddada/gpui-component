@@ -140,7 +140,7 @@ impl TooltipRow {
 /// with optional key binding information.
 ///
 /// CDXC:Tooltips 2026-10-15 DECISION:
-/// User picked "mini menu + frosted glass (when transparency enabled)" for every tooltip in the app: a compact title row, then one row per gesture or shortcut ([`Tooltip::row`]) with its keys right-aligned as small key caps ([`Tooltip::keys`], [`TooltipRow::keys`]), like a little menu. A plain-text tooltip is a single-row mini menu. Under window glass the bubble is the frosted menus' material (the desktop's `frosted_tooltip_fill`); otherwise it is the solid dark tooltip colour. Shortcuts move out of the sentence into key caps, so call sites pass rows instead of "Send (^Enter interrupts…, right-click for more)".
+/// User picked "mini menu + frosted glass (when transparency enabled)" for every tooltip in the app: a compact title row, then one row per gesture or shortcut ([`Tooltip::row`]) with its keys right-aligned ([`Tooltip::keys`], [`TooltipRow::keys`]; drawn as icons since 2026-12-24, see `chord`), like a little menu. A plain-text tooltip is a single-row mini menu. Under window glass the bubble is the frosted menus' material (the desktop's `frosted_tooltip_fill`); otherwise it is the solid dark tooltip colour. Shortcuts move out of the sentence into those keys, so call sites pass rows instead of "Send (^Enter interrupts…, right-click for more)".
 pub struct Tooltip {
     style: StyleRefinement,
     content: TooltipContext,
@@ -154,7 +154,7 @@ impl Tooltip {
     /// Create a Tooltip with a text content.
     ///
     /// Ghostex: a shortcut written after the label in brackets ("Talk to the voice agent (⌃⌥V)",
-    /// "Back (Ctrl+[)") moves out of the text into the title row's key caps, as if the caller had
+    /// "Back (Ctrl+[)") moves out of the text into the title row's keys, as if the caller had
     /// passed it to [`Tooltip::keys`] (see [`split_trailing_shortcut`]).
     pub fn new(text: impl Into<Text>) -> Self {
         let mut keys = None;
@@ -208,7 +208,7 @@ impl Tooltip {
         self
     }
 
-    /// Ghostex: the title's shortcut as the app writes it ("⌥⌃M"), drawn as key caps on the
+    /// Ghostex: the title's shortcut as the app writes it ("⌥⌃M"), drawn on the
     /// title row's right. Takes precedence over [`Tooltip::key_binding`] and [`Tooltip::action`];
     /// an empty chord draws nothing.
     pub fn keys(mut self, chord: impl Into<SharedString>) -> Self {
@@ -310,7 +310,7 @@ impl Render for Tooltip {
                 .when(center_single_row, |this| this.flex_grow(1.))
                 .when(!keys_only, |this| this.child(title))
                 .when(keys_only, |this| this.justify_center())
-                .when_some(title_keys, |this, keys| this.child(key_caps(&keys, cx)))
+                .when_some(title_keys, |this, keys| this.child(chord(&keys, cx)))
                 .into_any_element()
         } else {
             title.into_any_element()
@@ -325,9 +325,7 @@ impl Render for Tooltip {
                         .text_color(foreground.opacity(0.68))
                         .child(row.label.clone()),
                 )
-                .when_some(row.keys.clone(), |this, keys| {
-                    this.child(key_caps(&keys, cx))
-                })
+                .when_some(row.keys.clone(), |this, keys| this.child(chord(&keys, cx)))
                 .when_some(row.hint.clone(), |this, hint| {
                     this.child(
                         div()
@@ -399,47 +397,13 @@ const TOOLTIP_ROW_PADDING_Y: f32 = 4.;
 /// Ghostex: the mini menu's text size, 12.5px at the default 16px rem.
 const TOOLTIP_TEXT_REMS: f32 = 0.78125;
 
-/// Ghostex: a chord as the app writes it, one cap per key: "⌥⌃M" is ⌥ ⌃ M, "⌃Enter" is ⌃ Enter,
-/// "Ctrl+Alt+M" is Ctrl Alt M. Separate chords (a space between them) stay in order.
-fn chord_keys(chord: &str) -> Vec<SharedString> {
-    const MODIFIERS: [char; 5] = ['⌘', '⌃', '⌥', '⇧', '⇪'];
-    let mut keys = Vec::new();
-    for stroke in chord.split_whitespace() {
-        if stroke.chars().count() > 1 && stroke.contains('+') {
-            let mut parts = stroke.split('+').peekable();
-            while let Some(part) = parts.next() {
-                if !part.is_empty() {
-                    keys.push(SharedString::from(part.to_owned()));
-                } else if parts.peek().is_some_and(|next| next.is_empty()) {
-                    // "Ctrl++": the key itself is the plus sign.
-                    parts.next();
-                    keys.push("+".into());
-                }
-            }
-            continue;
-        }
-        let mut rest = String::new();
-        for ch in stroke.chars() {
-            if MODIFIERS.contains(&ch) && rest.is_empty() {
-                keys.push(ch.to_string().into());
-            } else {
-                rest.push(ch);
-            }
-        }
-        if !rest.is_empty() {
-            keys.push(rest.into());
-        }
-    }
-    keys
-}
-
 /// Ghostex: splits "Label (⌃⌥V)" into the label and the shortcut in its trailing brackets, when
 /// every stroke in the brackets is a chord: one that holds a modifier symbol (⌘ ⌃ ⌥ ⇧) or starts
 /// with a modifier name and a plus ("Ctrl+Alt+V", "Shift+Enter"). "Runs in agentbox (main)" or
 /// "Send (⌃Enter interrupts)" keep their brackets.
 ///
 /// CDXC:Tooltips 2026-10-29 DECISION:
-/// User, of the header's voice button tooltip "Talk to the voice agent (^⌥V)": "this tooltip is very bad man", and of the context ring's "Hide session details": "this one is much better ... please apply 2nd one everywhere that makes sense instead of the one we have in Image #1". Every plain-text tooltip is this mini menu bubble at its natural size, and a shortcut the app glued to the label in brackets reads as muted key caps after the label instead, so the dozens of call sites that format "{label} ({shortcut})" all take the new look from here.
+/// User, of the header's voice button tooltip "Talk to the voice agent (^⌥V)": "this tooltip is very bad man", and of the context ring's "Hide session details": "this one is much better ... please apply 2nd one everywhere that makes sense instead of the one we have in Image #1". Every plain-text tooltip is this mini menu bubble at its natural size, and a shortcut the app glued to the label in brackets reads as muted keys after the label instead, so the dozens of call sites that format "{label} ({shortcut})" all take the new look from here.
 pub fn split_trailing_shortcut(text: &str) -> Option<(&str, &str)> {
     let trimmed = text.trim_end();
     let inner_end = trimmed.strip_suffix(')')?;
@@ -457,10 +421,12 @@ pub fn split_trailing_shortcut(text: &str) -> Option<(&str, &str)> {
 
 fn is_chord_stroke(stroke: &str) -> bool {
     const SYMBOLS: [char; 4] = ['⌘', '⌃', '⌥', '⇧'];
+    // Ghostex's key icons (packages/settings-catalog/src/key_icons.rs in Ghostex).
+    const KEY_ICONS: std::ops::RangeInclusive<char> = '\u{10F100}'..='\u{10F1FF}';
     const NAMES: [&str; 9] = [
         "ctrl", "control", "alt", "option", "opt", "shift", "cmd", "super", "win",
     ];
-    if stroke.contains(SYMBOLS) {
+    if stroke.contains(SYMBOLS) || stroke.contains(|key| KEY_ICONS.contains(&key)) {
         return true;
     }
     match stroke.split_once('+') {
@@ -471,29 +437,17 @@ fn is_chord_stroke(stroke: &str) -> bool {
     }
 }
 
-/// Ghostex: a chord drawn as small key caps, right-aligned in a mini menu row.
-fn key_caps(chord: &str, cx: &App) -> impl IntoElement {
-    let foreground = cx.theme().popover_foreground;
+/// Ghostex: a chord after a tooltip's label, right-aligned in a mini menu row: its keys' icons side
+/// by side in the muted text colour, with no caps around them.
+///
+/// CDXC:Tooltips 2026-12-24 DECISION:
+/// User, of how hotkeys look everywhere in the app: icons "next to each other", never a "+", and of the two looks shown picked "Key font, plain" over small key caps. Supersedes the key caps of 2026-10-29.
+fn chord(chord: &str, cx: &App) -> impl IntoElement {
     div()
-        .flex()
         .flex_shrink_0()
-        .items_center()
-        .gap(px(3.))
-        .children(chord_keys(chord).into_iter().map(move |key| {
-            div()
-                .min_w(px(17.))
-                .px(px(4.))
-                .rounded(px(4.))
-                .bg(foreground.opacity(0.1))
-                .border_1()
-                .border_color(foreground.opacity(0.08))
-                .text_center()
-                .text_size(rems(0.6875))
-                .line_height(px(16.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(foreground.opacity(0.82))
-                .child(key)
-        }))
+        .whitespace_nowrap()
+        .text_color(cx.theme().popover_foreground.opacity(0.6))
+        .child(SharedString::from(chord.to_owned()))
 }
 
 /// Ghostex: the widest a text tooltip's line may run before it wraps.
