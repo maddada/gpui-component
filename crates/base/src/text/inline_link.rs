@@ -195,12 +195,21 @@ pub enum InlineLinkMark {
         size: Pixels,
         color: Hsla,
     },
+    /// A monochrome icon with letters over it, both in `color`.
+    LetteredIcon {
+        path: SharedString,
+        size: Pixels,
+        color: Hsla,
+        letters: crate::mark_letters::MarkLetters,
+    },
 }
 
 impl InlineLinkMark {
     fn size(&self) -> Pixels {
         match self {
-            Self::Dot { size, .. } | Self::Icon { size, .. } => *size,
+            Self::Dot { size, .. }
+            | Self::Icon { size, .. }
+            | Self::LetteredIcon { size, .. } => *size,
         }
     }
 
@@ -225,6 +234,12 @@ impl InlineLinkMark {
                 .flex_shrink_0()
                 .text_color(*color)
                 .into_any_element(),
+            Self::LetteredIcon {
+                path,
+                size,
+                color,
+                letters,
+            } => letters.element(path.clone(), *size, *color),
         }
     }
 }

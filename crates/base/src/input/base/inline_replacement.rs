@@ -120,12 +120,21 @@ pub enum InlineReplacementMark {
         size: Pixels,
         color: Hsla,
     },
+    /// A monochrome icon with letters over it, both in `color`.
+    LetteredIcon {
+        path: SharedString,
+        size: Pixels,
+        color: Hsla,
+        letters: crate::mark_letters::MarkLetters,
+    },
 }
 
 impl InlineReplacementMark {
     pub(super) fn size(&self) -> Pixels {
         match self {
-            Self::Dot { size, .. } | Self::Icon { size, .. } => *size,
+            Self::Dot { size, .. }
+            | Self::Icon { size, .. }
+            | Self::LetteredIcon { size, .. } => *size,
         }
     }
 }
