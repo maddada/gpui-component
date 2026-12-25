@@ -1312,6 +1312,7 @@ impl Element for Inline {
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
         self.report_to_editor();
+        super::last_line::report_text(self.styled_text.layout(), window.text_style().text_align);
 
         // Report this element's laid-out extent so an ancestor TextView with
         // `max_lines` can snap its clip to a whole-line boundary. The state
@@ -1739,6 +1740,26 @@ fn glyph_boxes(text_layout: &TextLayout, align: TextAlign, align_width: Pixels) 
         line_start = line_end + 1;
     }
     boxes
+}
+
+/// The box of `text_layout`'s last row, as wide as its glyphs.
+pub(super) fn last_row_bounds(
+    text_layout: &TextLayout,
+    align: TextAlign,
+) -> Option<Bounds<Pixels>> {
+    let bounds = text_layout.bounds();
+    let glyphs = glyph_boxes(text_layout, align, bounds.size.width);
+    let row = glyphs.iter().map(|glyph| glyph.row).max()?;
+    let (left, right) = glyphs
+        .iter()
+        .filter(|glyph| glyph.row == row)
+        .map(|glyph| (glyph.left, glyph.right))
+        .reduce(|(left, right), glyph| (left.min(glyph.0), right.max(glyph.1)))?;
+    let line_height = text_layout.line_height();
+    Some(Bounds::new(
+        bounds.origin + point(left, line_height * row as f32),
+        size(right - left, line_height),
+    ))
 }
 
 fn aligned_row_left(align: TextAlign, align_width: Pixels, width: Pixels) -> Pixels {

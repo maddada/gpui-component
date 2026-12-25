@@ -207,6 +207,9 @@ pub struct TextViewState {
     /// The reveal token the find last scrolled its current match for.
     find_revealed: Option<u64>,
     pub(super) pending_reveal: Option<PendingReveal>,
+    /// The last line laid out and the origin of the view's box then
+    /// (see [`super::collect_last_line`]).
+    pub(super) last_line: Option<(super::last_line::Line, Point<Pixels>)>,
     pub(super) selection_revision: usize,
     compatible_layout_update: bool,
     /// Parse every full replacement on the UI thread, whatever its size
@@ -343,6 +346,7 @@ impl TextViewState {
             find_drawn: None,
             find_revealed: None,
             pending_reveal: None,
+            last_line: None,
             selection_revision: 0,
             compatible_layout_update: false,
             parse_synchronously,
