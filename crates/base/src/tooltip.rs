@@ -6,7 +6,7 @@ use gpui::{
     IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent, NativeViewCover, ParentElement, Pixels,
     Point, Position, Render, RenderOnce, Role, ScrollEvent, Size, Stateful,
     StatefulInteractiveElement, Style, Styled, Task, Window, canvas, deferred, div,
-    native_occlusion_row_gap, nudge_out_of_native_occlusions, point, prelude::FluentBuilder as _,
+    native_occlusion_row_gap, point, prelude::FluentBuilder as _,
     px,
 };
 
@@ -914,11 +914,18 @@ impl Element for TooltipOverlayPositioner {
             cover.cover_overlapped(tooltip_bounds, window);
             tooltip_bounds
         } else {
-            nudge_out_of_native_occlusions(
+            // No place clears a page that fills the window under the trigger's bar: cover it
+            // (CDXC:Tooltips 2026-12-25 on gpui's `NativeViewCover::dodge_or_cover`).
+            let (tooltip_bounds, cover) = NativeViewCover::dodge_or_cover(
                 tooltip_bounds,
                 window.native_occlusions(),
                 Bounds::new(Point::default(), window.viewport_size()),
-            )
+                cx,
+            );
+            if let Some(cover) = cover {
+                cover.cover_overlapped(tooltip_bounds, window);
+            }
+            tooltip_bounds
         };
 
         // Ghostex: a window with a tooltip presenter draws its tooltips in a window of their own
