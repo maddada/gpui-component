@@ -1026,7 +1026,9 @@ impl Element for TextView {
         // line spans when `max_lines` is set, and table cells look for the
         // selection anchor.
         GlobalState::global(cx).push_text_view_state(state.clone());
-        request_layout.element.prepaint(window, cx);
+        super::last_line::prepaint_view(&state, bounds.origin, cx, |cx| {
+            request_layout.element.prepaint(window, cx);
+        });
         GlobalState::global(cx).pop_text_view_state();
 
         let mut clip_bottom = None;

@@ -275,6 +275,8 @@ struct FragmentChip {
 /// A laid-out fragment ready to paint.
 pub(crate) struct PrepaintedFragment {
     element: AnyElement,
+    /// The fragment's box in window coordinates.
+    bounds: Bounds<Pixels>,
     /// Upstream's inline-code box, in window coordinates.
     background: Option<CodeBox>,
     /// A host's chip piece, its box in window coordinates.
@@ -777,6 +779,7 @@ impl Element for InlineFlow {
                     );
                     elements.push(PrepaintedFragment {
                         element,
+                        bounds: Bounds::new(row_origin + *origin, object_size),
                         background: None,
                         chip: None,
                         overlays,
@@ -989,6 +992,7 @@ impl Element for InlineFlow {
                     });
                     elements.push(PrepaintedFragment {
                         element,
+                        bounds: Bounds::new(row_origin + origin, fragment_size),
                         background,
                         chip,
                         overlays: Vec::new(),
@@ -1034,6 +1038,7 @@ impl Element for InlineFlow {
                     );
                     elements.push(PrepaintedFragment {
                         element,
+                        bounds: Bounds::new(row_origin + origin, fragment_size),
                         background: None,
                         chip: None,
                         overlays,
@@ -1046,6 +1051,8 @@ impl Element for InlineFlow {
             .borrow_mut()
             .fragment_states
             .truncate(text_fragment_count);
+
+        super::last_line::report_flow(elements.iter().map(|fragment| fragment.bounds));
 
         elements
     }

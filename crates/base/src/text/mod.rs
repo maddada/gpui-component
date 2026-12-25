@@ -11,6 +11,7 @@ mod inline_object;
 mod inline_prose;
 #[cfg(test)]
 mod inline_virtual_tests;
+mod last_line;
 mod markdown_ext;
 mod node;
 mod range_highlight;
@@ -29,6 +30,7 @@ pub use inline_link::{
     InlineLink, InlineLinkAction, InlineLinkBar, InlineLinkFrame, InlineLinkMark,
     InlineLinkUnderline,
 };
+pub use last_line::{LastLine, collect_last_line};
 pub use markdown_ext::*;
 pub use node::{CodeBlock, TableData};
 pub use range_highlight::{RangeHighlight, RangeHighlightError, RenderedText};

@@ -10,11 +10,11 @@ pub use compat::{
 pub use frontmatter::FrontmatterPlugin;
 pub use gpui_base::text::{
     CodeBlock, InlineCodeStyle, InlineElement, InlineLink, InlineLinkAction, InlineLinkBar,
-    InlineLinkFrame, InlineLinkMark, InlineLinkUnderline, InlineRenderContext,
+    InlineLinkFrame, InlineLinkMark, InlineLinkUnderline, InlineRenderContext, LastLine,
     MarkdownBlockParserFn, MarkdownBlockRenderFn, MarkdownExtensions, MarkdownNode,
     MarkdownParseContext, MarkdownPlugin, RangeHighlight, RangeHighlightError, RenderedText,
     SelectionFormat, TableData, TextFind, TextViewLink, TextViewMotion, TextViewState,
-    is_rtl_paragraph, markdown_ast,
+    collect_last_line, is_rtl_paragraph, markdown_ast,
 };
 pub use style::TextViewStyle;
 
