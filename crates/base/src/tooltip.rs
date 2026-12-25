@@ -920,6 +920,7 @@ impl Element for TooltipOverlayPositioner {
                 tooltip_bounds,
                 window.native_occlusions(),
                 Bounds::new(Point::default(), window.viewport_size()),
+                Some(self.trigger_bounds),
                 cx,
             );
             if let Some(cover) = cover {
