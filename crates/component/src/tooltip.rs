@@ -683,13 +683,24 @@ pub trait ManagedTooltipExt: StatefulInteractiveElement + crate::ElementExt + Si
                     let bounds = trigger_bounds_cell.get();
                     if *hovered {
                         overlay.update(cx, |o: &mut BaseTooltipOverlay, cx| {
-                            o.request_show(request(bounds), window, cx);
+                            o.request_show_on_hover(request(bounds), window, cx);
                         });
                     } else {
                         overlay.update(cx, |o: &mut BaseTooltipOverlay, cx| {
                             o.request_hide_for(bounds, discrete_show_delay.is_some(), window, cx);
                         });
                     }
+                }
+            }
+        })
+        .on_mouse_move({
+            let trigger_bounds_cell = trigger_bounds_cell.clone();
+            move |event, window, cx| {
+                if let Some(overlay) = Root::tooltip_overlay(window, cx) {
+                    let bounds = trigger_bounds_cell.get();
+                    overlay.update(cx, |overlay, cx| {
+                        overlay.pointer_moved_on(bounds, event.position, window, cx)
+                    });
                 }
             }
         })

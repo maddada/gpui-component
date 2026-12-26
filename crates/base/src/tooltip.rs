@@ -1,4 +1,4 @@
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, DispatchPhase, Display, Div, Edges, Element,
@@ -17,6 +17,8 @@ use crate::{
 
 const TOOLTIP_PRIORITY: usize = 200;
 const WINDOW_MARGIN: Pixels = px(4.);
+/// How far a resting hand moves the pointer without meaning to.
+const RESTING_DRIFT: Pixels = px(4.);
 
 type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 type TooltipRenderer = Rc<dyn Fn(AnyView, TooltipTransition, &mut Window, &mut App) -> AnyElement>;
@@ -345,6 +347,11 @@ pub struct TooltipOverlay {
     is_switching: bool,
     /// The trigger the last press landed on, for [`TooltipOverlay::flash_pressed`].
     pressed: Option<TooltipRequest>,
+    /// Whether a mouse move is being handled right now, so a hover that starts is the pointer's doing.
+    pointer_moving: Rc<Cell<bool>>,
+    /// The trigger that came under a resting pointer, and where the pointer rests: its tooltip
+    /// waits for a move ([`TooltipOverlay::request_show_on_hover`]).
+    resting: Option<(TooltipRequest, Point<Pixels>)>,
     show_task: Option<Task<()>>,
     hide_task: Option<Task<()>>,
     renderer: TooltipRenderer,
@@ -362,6 +369,8 @@ impl TooltipOverlay {
             animation_epoch: 0,
             is_switching: false,
             pressed: None,
+            pointer_moving: Rc::default(),
+            resting: None,
             show_task: None,
             hide_task: None,
             renderer: Rc::new(|view, _, _, _| div().child(view).into_any_element()),
@@ -379,6 +388,45 @@ impl TooltipOverlay {
     fn next_epoch(&mut self) -> usize {
         self.epoch += 1;
         self.epoch
+    }
+
+    /// [`TooltipOverlay::request_show`] for a trigger whose hover started.
+    ///
+    /// CDXC:Tooltips 2026-12-26 WHY:
+    /// A hover also starts when the content changes under a pointer that rests: after Dismiss in Catch up, Reply came to stand where Dismiss was, and its tooltip opened over the Undo notice nobody had moved toward. So a trigger that merely appeared under the pointer shows its tooltip only once the pointer moves on it, by more than a resting hand's drift.
+    pub fn request_show_on_hover(
+        &mut self,
+        content: TooltipRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pointer_moving.get() {
+            self.resting = None;
+            self.request_show(content, window, cx);
+        } else {
+            self.resting = Some((content, window.mouse_position()));
+        }
+    }
+
+    /// The pointer moved to `position` on the trigger at `trigger_bounds`: one it rested on may
+    /// show its tooltip now. The trigger itself reports this, so one that is gone never shows.
+    pub fn pointer_moved_on(
+        &mut self,
+        trigger_bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moved = self.resting.as_ref().is_some_and(|(content, rested_at)| {
+            content.trigger_bounds == trigger_bounds
+                && (position - *rested_at).magnitude() > f64::from(RESTING_DRIFT)
+        });
+        if !moved {
+            return;
+        }
+        if let Some((content, _)) = self.resting.take() {
+            self.request_show(content, window, cx);
+        }
     }
 
     /// Request showing a tooltip. If another tooltip is active or was recently
@@ -530,6 +578,7 @@ impl TooltipOverlay {
             return;
         }
 
+        self.resting = None;
         self.show_task = None;
         self.active_trigger_bounds = None;
 
@@ -632,6 +681,7 @@ impl TooltipOverlay {
         self.previous_bounds = None;
         self.had_recent_tooltip = false;
         self.is_switching = false;
+        self.resting = None;
         self.show_task = None;
         self.hide_task = None;
         changed
@@ -648,11 +698,27 @@ impl RootPlugin for TooltipOverlay {}
 
 impl Render for TooltipOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Hover listeners run in the bubble phase of the same move, before the deferred reset.
+        let pointer_moving = self.pointer_moving.clone();
+        let move_watch = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        pointer_moving.set(true);
+                        let pointer_moving = pointer_moving.clone();
+                        cx.defer(move |_| pointer_moving.set(false));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0();
         if window.tooltips_suppressed() {
-            return div().into_any_element();
+            return div().child(move_watch).into_any_element();
         }
         let Some(content) = self.content.as_ref() else {
-            return div().into_any_element();
+            return div().child(move_watch).into_any_element();
         };
         let view = (content.build)(window, cx);
         let presented_view = view.clone();
@@ -744,7 +810,11 @@ impl Render for TooltipOverlay {
         )
         .with_priority(TOOLTIP_PRIORITY);
 
-        div().child(dismiss_guard).child(tooltip).into_any_element()
+        div()
+            .child(move_watch)
+            .child(dismiss_guard)
+            .child(tooltip)
+            .into_any_element()
     }
 }
 
