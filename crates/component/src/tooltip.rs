@@ -148,6 +148,9 @@ pub struct Tooltip {
     action: Option<(Box<dyn Action>, Option<SharedString>)>,
     keys: Option<SharedString>,
     rows: Vec<TooltipRow>,
+    max_lines: usize,
+    /// The widest a line of text fits in the window the tooltip is drawn in (see [`Tooltip::build`]).
+    room: Option<Pixels>,
 }
 
 impl Tooltip {
@@ -175,6 +178,8 @@ impl Tooltip {
             action: None,
             keys,
             rows: Vec::new(),
+            max_lines: TOOLTIP_MAX_LINES,
+            room: None,
         }
     }
 
@@ -190,6 +195,8 @@ impl Tooltip {
             action: None,
             keys: None,
             rows: Vec::new(),
+            max_lines: TOOLTIP_MAX_LINES,
+            room: None,
             content: TooltipContext::Element(Box::new(move |window, cx| {
                 builder(window, cx).into_any_element()
             })),
@@ -228,8 +235,20 @@ impl Tooltip {
         self
     }
 
+    /// Ghostex: how many lines a text tooltip runs before it ends in "…", in place of
+    /// [`TOOLTIP_MAX_LINES`]: for written help that is shown nowhere else.
+    pub fn max_lines(mut self, lines: usize) -> Self {
+        self.max_lines = lines;
+        self
+    }
+
     /// Build the tooltip and return it as an `AnyView`.
-    pub fn build(self, _: &mut Window, cx: &mut App) -> AnyView {
+    ///
+    /// `window` is the trigger's: a tooltip drawn inside it wraps to its width. One handed to a
+    /// presenter is drawn in a window made to its size, which says nothing about its room.
+    pub fn build(mut self, window: &mut Window, cx: &mut App) -> AnyView {
+        self.room = (!window.tooltip_presenter_active())
+            .then(|| (window.viewport_size().width - px(TOOLTIP_TEXT_CHROME)).max(px(0.)));
         cx.new(|_| self).into()
     }
 }
@@ -273,13 +292,18 @@ impl Render for Tooltip {
         // blurred artwork); a bubble in a frosted window has the window's blur instead.
         let backdrop = (!frosted).then(|| tooltip_backdrop(window, cx)).flatten();
         let measure = text_measure(&self.style, window);
+        let measure = self.room.map_or(measure, |room| measure.min(room));
         let foreground = cx.theme().popover_foreground;
         let text_content = matches!(self.content, TooltipContext::Text(_));
         let title = div()
             .min_w_0()
             .when(text_content, |this| this.font_weight(FontWeight::MEDIUM))
             .map(|this| match self.content {
-                TooltipContext::Text(ref text) => this.max_w(measure).child(text.clone()),
+                TooltipContext::Text(ref text) => this
+                    .max_w(measure)
+                    .line_clamp(self.max_lines)
+                    .text_ellipsis()
+                    .child(text.clone()),
                 TooltipContext::Element(ref builder) => this.child(builder(window, cx)),
             });
         // A text tooltip is a mini menu: every row, the title too, carries the menu row's inset
@@ -393,6 +417,16 @@ impl Render for Tooltip {
 const TOOLTIP_PADDING: f32 = 4.;
 const TOOLTIP_ROW_PADDING_X: f32 = 7.;
 const TOOLTIP_ROW_PADDING_Y: f32 = 4.;
+
+/// Ghostex: the most lines a text tooltip runs before it ends in "…".
+///
+/// CDXC:Tooltips 2026-12-26 DECISION:
+/// User, of an approval whose hover text named fifteen tools with their ids: "i got a massive very thin and verrry tall tooltip. please fix this tooltip!!" A text grows to its 60 characters a line first (`text_measure`), then to this many lines, and the rest is cut with "…". Settings' written help, which is shown nowhere else, sets its own limit ([`Tooltip::max_lines`]).
+pub const TOOLTIP_MAX_LINES: usize = 8;
+
+/// Ghostex: what stands beside a text tooltip's words: its side margins (`mx_3`), the frame's and
+/// the row's padding, and the border.
+const TOOLTIP_TEXT_CHROME: f32 = 2. * (12. + TOOLTIP_PADDING + TOOLTIP_ROW_PADDING_X + 1.);
 
 /// Ghostex: the mini menu's text size, 12.5px at the default 16px rem.
 const TOOLTIP_TEXT_REMS: f32 = 0.78125;
