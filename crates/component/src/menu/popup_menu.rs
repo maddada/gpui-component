@@ -16,6 +16,7 @@ use gpui::{
 use gpui::{ClickEvent, Half, MouseDownEvent, OwnedMenuItem, Point, Subscription};
 use gpui_base::TestSupportExt as _;
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -323,6 +324,7 @@ pub struct PopupMenu {
     /// rendered frame, and the trigger was in it when the menu was not yet.
     pub(crate) trigger_focus_handle: Option<FocusHandle>,
     selected_index: Option<usize>,
+    selection_tracker: Option<Rc<Cell<Option<usize>>>>,
     min_width: Option<Pixels>,
     max_width: Option<Pixels>,
     max_height: Option<Pixels>,
@@ -379,6 +381,7 @@ impl PopupMenu {
             parent_menu: None,
             menu_items: Vec::new(),
             selected_index: None,
+            selection_tracker: None,
             min_width: None,
             max_width: None,
             max_height: None,
@@ -520,6 +523,14 @@ impl PopupMenu {
     /// Set the scrollable menu's scrollbar track and thumb thickness.
     pub fn scrollbar_thickness(mut self, thickness: impl Into<Pixels>) -> Self {
         self.scrollbar_thickness = Some(thickness.into());
+        self
+    }
+
+    /// Keep `selected` at the index of the highlighted item (separators
+    /// count), set before the items are drawn: an element item can then draw
+    /// what it shows only while the pointer or the keyboard is on it.
+    pub fn track_selection(mut self, selected: Rc<Cell<Option<usize>>>) -> Self {
+        self.selection_tracker = Some(selected);
         self
     }
 
@@ -1650,6 +1661,9 @@ impl Render for PopupMenu {
         }
 
         self.scroll_to_checked_item(cx);
+        if let Some(tracker) = &self.selection_tracker {
+            tracker.set(self.selected_index);
+        }
 
         let view = cx.entity().clone();
         let items_count = self.menu_items.len();
