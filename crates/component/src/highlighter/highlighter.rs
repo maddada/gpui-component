@@ -1,12 +1,12 @@
 #[cfg(test)]
 use crate::highlighter::HighlightTheme;
-use crate::highlighter::LanguageRegistry;
+use crate::highlighter::{GrammarConfig, LanguageRegistry};
 
 use anyhow::{Context, Result, anyhow};
 use gpui::{HighlightStyle, SharedString};
 use gpui_base::input::RopeExt as _;
 use ropey::{ChunkCursor, Rope};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -30,7 +30,7 @@ const INJECTION_PARSE_TIMEOUT: Duration = Duration::from_millis(20);
 #[allow(unused)]
 pub struct SyntaxHighlighter {
     language: SharedString,
-    query: Option<Query>,
+    query: Option<Arc<Query>>,
     /// The full injections query. This is used to build injection layers during parsing.
     injections_query: Option<Arc<Query>>,
 
@@ -375,6 +375,213 @@ impl<'a> sum_tree::Dimension<'a, HighlightSummary> for Range<usize> {
     }
 }
 
+/// What highlighting a language compiles its query sources to.
+///
+/// Ghostex fork: compiling takes tens of milliseconds for a large grammar, and every
+/// highlighter used to do it again, on the thread that draws. One set per language is
+/// compiled now, by whichever thread asks first (see [`prepare_language`]), and shared.
+#[derive(Clone)]
+struct LanguageQueries {
+    query: Arc<Query>,
+    injections_query: Option<Arc<Query>>,
+    locals_pattern_index: usize,
+    highlights_pattern_index: usize,
+    non_local_variable_patterns: Vec<bool>,
+    injection_content_capture_index: Option<u32>,
+    injection_language_capture_index: Option<u32>,
+    local_scope_capture_index: Option<u32>,
+    local_def_capture_index: Option<u32>,
+    local_def_value_capture_index: Option<u32>,
+    local_ref_capture_index: Option<u32>,
+}
+
+/// The compiled queries of one language, and what they were compiled from: a language
+/// registered again with another grammar or other sources is compiled again.
+struct SharedQueries {
+    grammar: tree_sitter::Language,
+    sources: [SharedString; 3],
+    /// Set by the thread that compiles; another one that needs them meanwhile waits.
+    compiled: Arc<OnceLock<Result<LanguageQueries, String>>>,
+    /// The highlights query alone, for text in this language inside another one.
+    highlights: Arc<OnceLock<Option<Arc<Query>>>>,
+}
+
+impl SharedQueries {
+    /// Calls `with` on the entry of `config`'s language, a new one when it changed.
+    fn with<T>(
+        config: &GrammarConfig,
+        grammar: &tree_sitter::Language,
+        with: impl FnOnce(&Self) -> T,
+    ) -> T {
+        static SHARED: LazyLock<Mutex<HashMap<SharedString, SharedQueries>>> =
+            LazyLock::new(Default::default);
+
+        let sources = [&config.injections, &config.locals, &config.highlights].map(Clone::clone);
+        let mut shared = SHARED.lock().unwrap();
+        let own = shared
+            .entry(config.name.clone())
+            .or_insert_with(|| Self::new(grammar.clone(), sources.clone()));
+        if own.grammar != *grammar || own.sources != sources {
+            *own = Self::new(grammar.clone(), sources);
+        }
+        with(own)
+    }
+
+    fn new(grammar: tree_sitter::Language, sources: [SharedString; 3]) -> Self {
+        Self {
+            grammar,
+            sources,
+            compiled: Default::default(),
+            highlights: Default::default(),
+        }
+    }
+}
+
+/// The highlights query of a language that is embedded in another one.
+fn shared_highlights(
+    config: &GrammarConfig,
+    grammar: &tree_sitter::Language,
+) -> Option<Arc<Query>> {
+    SharedQueries::with(config, grammar, |own| own.highlights.clone())
+        .get_or_init(|| match Query::new(grammar, &config.highlights) {
+            Ok(query) => Some(Arc::new(query)),
+            Err(error) => {
+                tracing::error!(
+                    "failed to build injection query for {:?}: {:?}",
+                    config.name,
+                    error
+                );
+                None
+            }
+        })
+        .clone()
+}
+
+impl LanguageQueries {
+    fn shared(config: &GrammarConfig, grammar: &tree_sitter::Language) -> Result<Self> {
+        SharedQueries::with(config, grammar, |own| own.compiled.clone())
+            .get_or_init(|| Self::compile(config, grammar).map_err(|error| format!("{error:#}")))
+            .clone()
+            .map_err(|error| anyhow!(error))
+    }
+
+    fn compile(config: &GrammarConfig, grammar: &tree_sitter::Language) -> Result<Self> {
+        // Concatenate the query strings, keeping track of the start offset of each section.
+        let mut query_source = String::new();
+        query_source.push_str(&config.injections);
+        let locals_query_offset = query_source.len();
+        query_source.push_str(&config.locals);
+        let highlights_query_offset = query_source.len();
+        query_source.push_str(&config.highlights);
+
+        // Construct a single query by concatenating the three query strings, but record the
+        // range of pattern indices that belong to each individual string.
+        let mut query = Query::new(grammar, &query_source).context("new query")?;
+
+        let mut locals_pattern_index = 0;
+        let mut highlights_pattern_index = 0;
+        for i in 0..(query.pattern_count()) {
+            let pattern_offset = query.start_byte_for_pattern(i);
+            if pattern_offset < highlights_query_offset {
+                if pattern_offset < highlights_query_offset {
+                    highlights_pattern_index += 1;
+                }
+                if pattern_offset < locals_query_offset {
+                    locals_pattern_index += 1;
+                }
+            }
+        }
+
+        let injections_query = if !config.injections.is_empty() {
+            Query::new(grammar, &config.injections).ok().map(Arc::new)
+        } else {
+            None
+        };
+
+        // Injection layers are computed separately during parsing, so do not
+        // emit injection captures from the main highlight query.
+        for pattern_index in 0..locals_pattern_index {
+            query.disable_pattern(pattern_index);
+        }
+
+        // Find all of the highlighting patterns that are disabled for nodes that
+        // have been identified as local variables.
+        let non_local_variable_patterns = (0..query.pattern_count())
+            .map(|i| {
+                query
+                    .property_predicates(i)
+                    .iter()
+                    .any(|(prop, positive)| !*positive && prop.key.as_ref() == "local")
+            })
+            .collect();
+
+        // Store the numeric ids for all of the special captures.
+        let injection_content_capture_index = injections_query.as_ref().and_then(|q| {
+            q.capture_names()
+                .iter()
+                .position(|name| *name == "injection.content")
+                .map(|i| i as u32)
+        });
+        let injection_language_capture_index = injections_query.as_ref().and_then(|q| {
+            q.capture_names()
+                .iter()
+                .position(|name| *name == "injection.language")
+                .map(|i| i as u32)
+        });
+        let mut local_def_capture_index = None;
+        let mut local_def_value_capture_index = None;
+        let mut local_ref_capture_index = None;
+        let mut local_scope_capture_index = None;
+        for (i, name) in query.capture_names().iter().enumerate() {
+            let i = Some(i as u32);
+            match *name {
+                "local.definition" => local_def_capture_index = i,
+                "local.definition-value" => local_def_value_capture_index = i,
+                "local.reference" => local_ref_capture_index = i,
+                "local.scope" => local_scope_capture_index = i,
+                _ => {}
+            }
+        }
+
+        Ok(Self {
+            query: Arc::new(query),
+            injections_query,
+            locals_pattern_index,
+            highlights_pattern_index,
+            non_local_variable_patterns,
+            injection_content_capture_index,
+            injection_language_capture_index,
+            local_scope_capture_index,
+            local_def_capture_index,
+            local_def_value_capture_index,
+            local_ref_capture_index,
+        })
+    }
+}
+
+/// Compiles what highlighting `name` needs, so the first text drawn in it does not wait for
+/// that. Meant for a background thread: a large grammar takes tens of milliseconds. A language
+/// that is not registered, or whose grammar comes from a parser factory, is left alone.
+pub fn prepare_language(name: &str) {
+    let Some(config) = LanguageRegistry::singleton().registered(name) else {
+        return;
+    };
+    let Some(grammar) = &config.language else {
+        return;
+    };
+    if let Err(error) = LanguageQueries::shared(&config, grammar) {
+        tracing::warn!("could not prepare {name:?} for highlighting: {error}");
+        return;
+    }
+    for embedded in &config.injection_languages {
+        if let Some(config) = LanguageRegistry::singleton().registered(embedded)
+            && let Some(grammar) = &config.language
+        {
+            shared_highlights(&config, grammar);
+        }
+    }
+}
+
 impl SyntaxHighlighter {
     /// Create a new SyntaxHighlighter for the given language.
     pub fn new(lang: &str) -> Self {
@@ -436,99 +643,22 @@ impl SyntaxHighlighter {
             .set_language(&grammar)
             .context("parse set_language")?;
 
-        // Concatenate the query strings, keeping track of the start offset of each section.
-        let mut query_source = String::new();
-        query_source.push_str(&config.injections);
-        let locals_query_offset = query_source.len();
-        query_source.push_str(&config.locals);
-        let highlights_query_offset = query_source.len();
-        query_source.push_str(&config.highlights);
-
-        // Construct a single query by concatenating the three query strings, but record the
-        // range of pattern indices that belong to each individual string.
-        let mut query = Query::new(&grammar, &query_source).context("new query")?;
-
-        let mut locals_pattern_index = 0;
-        let mut highlights_pattern_index = 0;
-        for i in 0..(query.pattern_count()) {
-            let pattern_offset = query.start_byte_for_pattern(i);
-            if pattern_offset < highlights_query_offset {
-                if pattern_offset < highlights_query_offset {
-                    highlights_pattern_index += 1;
-                }
-                if pattern_offset < locals_query_offset {
-                    locals_pattern_index += 1;
-                }
-            }
-        }
-
-        let injections_query = if !config.injections.is_empty() {
-            Query::new(&grammar, &config.injections).ok().map(Arc::new)
-        } else {
-            None
-        };
-
-        // Injection layers are computed separately during parsing, so do not
-        // emit injection captures from the main highlight query.
-        for pattern_index in 0..locals_pattern_index {
-            query.disable_pattern(pattern_index);
-        }
-
-        // Find all of the highlighting patterns that are disabled for nodes that
-        // have been identified as local variables.
-        let non_local_variable_patterns = (0..query.pattern_count())
-            .map(|i| {
-                query
-                    .property_predicates(i)
-                    .iter()
-                    .any(|(prop, positive)| !*positive && prop.key.as_ref() == "local")
-            })
-            .collect();
-
-        // Store the numeric ids for all of the special captures.
-        let injection_content_capture_index = injections_query.as_ref().and_then(|q| {
-            q.capture_names()
-                .iter()
-                .position(|name| *name == "injection.content")
-                .map(|i| i as u32)
-        });
-        let injection_language_capture_index = injections_query.as_ref().and_then(|q| {
-            q.capture_names()
-                .iter()
-                .position(|name| *name == "injection.language")
-                .map(|i| i as u32)
-        });
-        let mut local_def_capture_index = None;
-        let mut local_def_value_capture_index = None;
-        let mut local_ref_capture_index = None;
-        let mut local_scope_capture_index = None;
-        for (i, name) in query.capture_names().iter().enumerate() {
-            let i = Some(i as u32);
-            match *name {
-                "local.definition" => local_def_capture_index = i,
-                "local.definition-value" => local_def_value_capture_index = i,
-                "local.reference" => local_ref_capture_index = i,
-                "local.scope" => local_scope_capture_index = i,
-                _ => {}
-            }
-        }
-
-        // let highlight_indices = vec![None; query.capture_names().len()];
+        let queries = LanguageQueries::shared(&config, &grammar)?;
 
         Ok(Self {
             language: config.name.clone(),
-            query: Some(query),
-            injections_query,
+            query: Some(queries.query),
+            injections_query: queries.injections_query,
 
-            locals_pattern_index,
-            highlights_pattern_index,
-            non_local_variable_patterns,
-            injection_content_capture_index,
-            injection_language_capture_index,
-            local_scope_capture_index,
-            local_def_capture_index,
-            local_def_value_capture_index,
-            local_ref_capture_index,
+            locals_pattern_index: queries.locals_pattern_index,
+            highlights_pattern_index: queries.highlights_pattern_index,
+            non_local_variable_patterns: queries.non_local_variable_patterns,
+            injection_content_capture_index: queries.injection_content_capture_index,
+            injection_language_capture_index: queries.injection_language_capture_index,
+            local_scope_capture_index: queries.local_scope_capture_index,
+            local_def_capture_index: queries.local_def_capture_index,
+            local_def_value_capture_index: queries.local_def_value_capture_index,
+            local_ref_capture_index: queries.local_ref_capture_index,
             text: Rope::new(),
             parser,
             tree: None,
@@ -762,17 +892,7 @@ impl SyntaxHighlighter {
             }
 
             let grammar = LanguageRegistry::singleton().grammar(language_name).ok()?;
-            let query = match Query::new(&grammar, &config.highlights) {
-                Ok(query) => Arc::new(query),
-                Err(error) => {
-                    tracing::error!(
-                        "failed to build injection query for {:?}: {:?}",
-                        config.name,
-                        error
-                    );
-                    return None;
-                }
-            };
+            let query = shared_highlights(&config, &grammar)?;
             query_cache.insert(config.name.clone(), query.clone());
             Some((config.name, query))
         }
