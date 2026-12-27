@@ -670,15 +670,18 @@ impl LanguageRegistry {
         self.languages.lock().unwrap().keys().cloned().collect()
     }
 
+    /// [`Self::language`] without telling the missing language handler.
+    pub(crate) fn registered(&self, name: &str) -> Option<GrammarConfig> {
+        let languages = self.languages.lock().unwrap();
+        languages.get(name).cloned().or_else(|| {
+            languages::Language::from_name(name)
+                .and_then(|language| languages.get(language.name()).cloned())
+        })
+    }
+
     /// Returns the language configuration for the given language name.
     pub fn language(&self, name: &str) -> Option<GrammarConfig> {
-        let found = {
-            let languages = self.languages.lock().unwrap();
-            languages.get(name).cloned().or_else(|| {
-                languages::Language::from_name(name)
-                    .and_then(|language| languages.get(language.name()).cloned())
-            })
-        };
+        let found = self.registered(name);
         if found.is_none() {
             // Cloned out first, so the handler runs with no registry lock held and may register.
             let handler = self.missing_language_handler.lock().unwrap().clone();

@@ -116,6 +116,9 @@ impl LanguageConfig {
     }
 }
 
+/// Nothing to prepare without tree-sitter.
+pub fn prepare_language(_name: &str) {}
+
 // Re-export theme types from registry module (which will be conditionally compiled)
 // For WASM, we create minimal stubs here
 use schemars::JsonSchema;
