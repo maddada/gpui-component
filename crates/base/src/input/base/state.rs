@@ -2807,25 +2807,28 @@ impl<M: InputModeKind> InputBaseState<M> {
             };
             self.line_and_position_for_offset(offset).2
         };
-        [
-            self.previous_boundary(offset)..offset,
-            offset..self.next_boundary(offset),
-        ]
-        .into_iter()
-        .filter(|unit| !unit.is_empty() && self.text.char_at(unit.start) != Some('\n'))
-        .find(|unit| {
-            let (Some(start), Some(end)) = (caret(unit.start), caret(unit.end)) else {
-                return false;
-            };
-            if position.y < start.y || position.y >= start.y + last_layout.line_height {
-                return false;
-            }
-            // The last character of a wrapped row ends where the next row starts.
-            if end.y != start.y {
-                return position.x >= start.x;
-            }
-            position.x >= start.x.min(end.x) && position.x < start.x.max(end.x)
-        })
+        // An offset inside a glyph drawn for several characters (an emoji with
+        // a skin tone) has the caret of the glyph's end.
+        let mut previous = self.previous_boundary(offset);
+        while previous > 0 && caret(previous).is_some() && caret(previous) == caret(offset) {
+            previous = self.previous_boundary(previous);
+        }
+        [previous..offset, offset..self.next_boundary(offset)]
+            .into_iter()
+            .filter(|unit| !unit.is_empty() && self.text.char_at(unit.start) != Some('\n'))
+            .find(|unit| {
+                let (Some(start), Some(end)) = (caret(unit.start), caret(unit.end)) else {
+                    return false;
+                };
+                if position.y < start.y || position.y >= start.y + last_layout.line_height {
+                    return false;
+                }
+                // The last character of a wrapped row ends where the next row starts.
+                if end.y != start.y {
+                    return position.x >= start.x;
+                }
+                position.x >= start.x.min(end.x) && position.x < start.x.max(end.x)
+            })
     }
 
     /// Show the right-click context menu as a native OS menu.
@@ -3039,6 +3042,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         // A token that consumed the press (a double click selecting it) must
         // not also place the caret.
         if window.default_prevented() {
+            crate::global_state::GlobalState::suppress_text_selection(cx);
             return;
         }
         // A tap asks for the virtual keyboard. Focus alone does not when it
@@ -3113,7 +3117,12 @@ impl<M: InputModeKind> InputBaseState<M> {
             if self.enable_context_menu {
                 if !self.right_click_keeps_selection(event.position, offset) {
                     match self.word_for_right_click(event.position, offset) {
-                        Some(word) => self.select_word(word, window, cx),
+                        Some(word) => {
+                            self.move_to(word, None, cx);
+                            self.select_word(word, window, cx);
+                            // Only a double click's drag goes on word by word.
+                            self.selected_word_range = None;
+                        }
                         None => self.move_to(offset, None, cx),
                     }
                 }
@@ -7732,6 +7741,25 @@ mod tests {
             8..8
         };
         assert_eq!(right_click(&mut cx, word), expected);
+        input.read_with(&cx, |state, _| {
+            assert_eq!(state.selected_word_range, None);
+        });
+
+        // One glyph of two characters.
+        let text = "ok \u{1f44d}\u{1f3fd} go";
+        let glyph_end = "ok \u{1f44d}\u{1f3fd}".len();
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                state.set_selected_range(0..glyph_end, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        let end = edge(&mut cx, glyph_end);
+        assert_eq!(
+            right_click(&mut cx, end - point(px(1.), px(0.))),
+            0..glyph_end
+        );
     }
 
     #[gpui::test]
