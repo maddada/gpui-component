@@ -358,4 +358,19 @@ mod tests {
             assert!(!GlobalState::is_in_deferred_context(cx));
         });
     }
+
+    #[gpui::test]
+    fn a_held_selection_highlight_outlasts_the_windows_activation(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| GlobalState::shows_selection_highlight(window, cx)));
+
+        let hold = cx.update(|window, cx| GlobalState::hold_selection_highlight(window, cx));
+        cx.deactivate_window();
+        assert!(cx.update(|window, cx| GlobalState::shows_selection_highlight(window, cx)));
+
+        drop(hold);
+        assert!(!cx.update(|window, cx| GlobalState::shows_selection_highlight(window, cx)));
+    }
 }

@@ -7691,6 +7691,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn right_click_keeps_the_selection_up_to_its_last_edge(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("hello brave", window, cx);
+                state.set_selected_range(0..5, cx);
+                state.focus(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        let edge = |cx: &mut VisualTestContext, offset: usize| {
+            input.read_with(cx, |state, _| {
+                let bounds = state.range_to_bounds(&(offset..offset)).unwrap();
+                point(bounds.left(), bounds.center().y)
+            })
+        };
+        let right_click = |cx: &mut VisualTestContext, position| {
+            cx.simulate_mouse_down(position, MouseButton::Right, Default::default());
+            cx.simulate_mouse_up(position, MouseButton::Right, Default::default());
+            input.read_with(cx, |state, _| state.selected_range())
+        };
+
+        // The nearest caret offset here is the selection's end already.
+        let end = edge(&mut cx, 5);
+        assert_eq!(right_click(&mut cx, end - point(px(1.), px(0.))), 0..5);
+        assert_eq!(right_click(&mut cx, edge(&mut cx, 0)), 0..5);
+
+        // On the space after it, and further on, the click is outside.
+        let outside = right_click(&mut cx, end + point(px(1.), px(0.)));
+        assert_eq!(outside, 5..5);
+        let word = edge(&mut cx, 8) + point(px(1.), px(0.));
+        let expected = if cfg!(target_os = "macos") {
+            6..11
+        } else {
+            8..8
+        };
+        assert_eq!(right_click(&mut cx, word), expected);
+    }
+
+    #[gpui::test]
     fn context_menu_handler_can_read_its_input(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
         cx.update(crate::init);
