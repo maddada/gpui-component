@@ -7,7 +7,7 @@ use std::{
 #[cfg(target_family = "wasm")]
 use web_time::Instant;
 
-use gpui::{App, Bounds, Entity, Global, OwnedMenu, Pixels, Point};
+use gpui::{App, Bounds, Entity, Global, OwnedMenu, Pixels, Point, Window, WindowId};
 
 use crate::text::TextViewState;
 
@@ -18,10 +18,17 @@ use crate::text::TextViewState;
 /// there is nothing inside to read.
 pub struct DeferredPopover(#[allow(dead_code)] Rc<()>);
 
+/// Keeps a window's focused input painting its selection while the window is
+/// inactive, for as long as it is alive.
+///
+/// Handed out by [`GlobalState::hold_selection_highlight`].
+pub struct SelectionHighlightHold(#[allow(dead_code)] Rc<()>);
+
 /// Application-wide state shared by Base behaviors.
 pub struct GlobalState {
     app_menus: Vec<OwnedMenu>,
     deferred_popovers: Vec<Weak<()>>,
+    selection_highlight_holds: Vec<(WindowId, Weak<()>)>,
     suppress_text_selection: bool,
     /// The text views being prepainted or painted, innermost last. Kept
     /// apart from what views read of this global: pushing and popping as
@@ -44,6 +51,7 @@ impl GlobalState {
         Self {
             app_menus: Vec::new(),
             deferred_popovers: Vec::new(),
+            selection_highlight_holds: Vec::new(),
             suppress_text_selection: false,
             text_view_state_stack: RefCell::new(Vec::new()),
             selection_document_order: Cell::new(1),
@@ -183,6 +191,36 @@ impl GlobalState {
             .retain(|popover| popover.strong_count() > 0);
         state.deferred_popovers.push(Rc::downgrade(&token));
         DeferredPopover(token)
+    }
+
+    /// Keeps the selection of `window`'s focused input highlighted while a menu
+    /// drawn in a window of its own has the keyboard, for as long as the
+    /// returned token is held.
+    ///
+    /// An input paints no selection in an inactive window, so opening such a
+    /// menu on selected text made the text look deselected. The input keeps its
+    /// focus and its selection either way; this only keeps the highlight.
+    /// Refresh the window after dropping the token if it may still be inactive.
+    pub fn hold_selection_highlight(window: &Window, cx: &mut App) -> SelectionHighlightHold {
+        Self::init(cx);
+        let token = Rc::new(());
+        let holds = &mut Self::global_mut(cx).selection_highlight_holds;
+        holds.retain(|(_, hold)| hold.strong_count() > 0);
+        holds.push((window.window_handle().window_id(), Rc::downgrade(&token)));
+        SelectionHighlightHold(token)
+    }
+
+    /// Whether an input in `window` highlights its selection now: the window is
+    /// active, or a menu opened from it holds the highlight.
+    pub(crate) fn shows_selection_highlight(window: &Window, cx: &App) -> bool {
+        window.is_window_active()
+            || cx.try_global::<Self>().is_some_and(|state| {
+                let id = window.window_handle().window_id();
+                state
+                    .selection_highlight_holds
+                    .iter()
+                    .any(|(window, hold)| *window == id && hold.strong_count() > 0)
+            })
     }
 }
 

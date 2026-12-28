@@ -2759,6 +2759,75 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.propagate();
     }
 
+    /// Whether a right click at `position`, whose nearest caret offset is
+    /// `offset`, landed on the selected text and so leaves it selected.
+    ///
+    /// The nearest offset alone cannot tell: on the second half of the last
+    /// selected character it is the selection's end, which is outside it.
+    fn right_click_keeps_selection(&self, position: Point<Pixels>, offset: usize) -> bool {
+        let selection = self.active_selection();
+        !selection.is_empty()
+            && (selection.contains(offset)
+                || (offset == selection.end
+                    && self
+                        .unit_under(position, offset)
+                        .is_some_and(|unit| selection.contains(unit.start))))
+    }
+
+    /// Where the word starts that a right click outside the selection selects,
+    /// as macOS text fields do. Elsewhere, and on macOS off a word, the click
+    /// only moves the caret.
+    fn word_for_right_click(&self, position: Point<Pixels>, offset: usize) -> Option<usize> {
+        if !cfg!(target_os = "macos")
+            || self.masked
+            || self.inline_replacement_under(position).is_some()
+        {
+            return None;
+        }
+        let start = self.unit_under(position, offset)?.start;
+        self.text
+            .char_at(start)
+            .filter(|char| !char.is_whitespace())
+            .map(|_| start)
+    }
+
+    /// The character, or the inline replacement, drawn under `position`, whose
+    /// nearest caret offset is `offset`.
+    fn unit_under(&self, position: Point<Pixels>, offset: usize) -> Option<Range<usize>> {
+        if let Some(replacement) = self.inline_replacement_under(position) {
+            return Some(replacement);
+        }
+        let last_layout = self.last_layout.as_ref()?;
+        let position = position - self.last_bounds?.origin;
+        let caret = |offset: usize| {
+            let offset = if self.masked {
+                self.text.offset_to_char_index(offset) * MASK_CHAR.len_utf8()
+            } else {
+                offset
+            };
+            self.line_and_position_for_offset(offset).2
+        };
+        [
+            self.previous_boundary(offset)..offset,
+            offset..self.next_boundary(offset),
+        ]
+        .into_iter()
+        .filter(|unit| !unit.is_empty() && self.text.char_at(unit.start) != Some('\n'))
+        .find(|unit| {
+            let (Some(start), Some(end)) = (caret(unit.start), caret(unit.end)) else {
+                return false;
+            };
+            if position.y < start.y || position.y >= start.y + last_layout.line_height {
+                return false;
+            }
+            // The last character of a wrapped row ends where the next row starts.
+            if end.y != start.y {
+                return position.x >= start.x;
+            }
+            position.x >= start.x.min(end.x) && position.x < start.x.max(end.x)
+        })
+    }
+
     /// Show the right-click context menu as a native OS menu.
     pub(crate) fn handle_right_click_menu(
         &mut self,
@@ -2774,7 +2843,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        if !self.active_selection().contains(offset) {
+        if !self.right_click_keeps_selection(position, offset) {
             self.move_to(offset, None, cx);
         }
 
@@ -3042,8 +3111,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Show Mouse context menu
         if event.button == MouseButton::Right {
             if self.enable_context_menu {
-                if !self.active_selection().contains(offset) {
-                    self.move_to(offset, None, cx);
+                if !self.right_click_keeps_selection(event.position, offset) {
+                    match self.word_for_right_click(event.position, offset) {
+                        Some(word) => self.select_word(word, window, cx),
+                        None => self.move_to(offset, None, cx),
+                    }
                 }
                 self.pending_context_menu = Some((event.position, offset));
             }

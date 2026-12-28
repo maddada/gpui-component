@@ -124,7 +124,7 @@ pub use focus_trap::FocusTrapElement;
 #[doc(hidden)]
 pub use focus_trap::active_focus_trap;
 pub use geometry::*;
-pub use global_state::{DeferredPopover, GlobalState};
+pub use global_state::{DeferredPopover, GlobalState, SelectionHighlightHold};
 pub use grid_layout::{
     GridArea, GridItem, GridLayout, GridLayoutEvent, GridLayoutState, grid_drag_handle,
 };
