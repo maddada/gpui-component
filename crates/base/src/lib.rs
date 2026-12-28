@@ -64,6 +64,7 @@ mod reduce_motion;
 mod resizable;
 mod root;
 mod scroll_bounce;
+mod scroll_room;
 mod scrollable_mask;
 mod scrollbar;
 mod select;
@@ -172,6 +173,7 @@ pub use resizable::{
 };
 pub use root::{Root, RootPlugin};
 pub use scroll_bounce::{ScrollBounce, ScrollBounceMotion};
+pub use scroll_room::{HorizontalScrollRoom, horizontal_scroll_room, horizontal_scroller};
 pub use scrollable_mask::{
     HorizontalScrollClaim, RoundedFrameCover, ScrollableMask, last_horizontal_scroll_claim,
 };
