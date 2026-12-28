@@ -12,6 +12,7 @@ use gpui::{
 };
 use gpui::{Corners, Pixels};
 
+use crate::scroll_room::HorizontalScroller;
 use crate::{AxisExt, OngoingScrollExt as _, ScrollbarHandle, StyledExt as _};
 
 thread_local! {
@@ -505,8 +506,11 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
                 let scroll_handle = self.scroll_handle.clone();
                 let hitbox_id = hitbox.id;
                 let ongoing_scroll = ongoing_scroll.clone();
+                let scroller = is_horizontal
+                    .then(|| HorizontalScroller::on_screen(hitbox.clone(), &scroll_handle, window));
 
                 move |event: &ScrollEvent, phase, window, cx| {
+                    let _in_this_frame = &scroller;
                     // Handle in the capture phase: ancestor scrollers such as
                     // `gpui::list` register their wheel listeners after their
                     // children paint, so in the bubble phase (reverse
