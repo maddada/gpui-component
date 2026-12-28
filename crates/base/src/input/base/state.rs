@@ -7719,7 +7719,8 @@ mod tests {
         // The nearest caret offset here is the selection's end already.
         let end = edge(&mut cx, 5);
         assert_eq!(right_click(&mut cx, end - point(px(1.), px(0.))), 0..5);
-        assert_eq!(right_click(&mut cx, edge(&mut cx, 0)), 0..5);
+        let start = edge(&mut cx, 0);
+        assert_eq!(right_click(&mut cx, start), 0..5);
 
         // On the space after it, and further on, the click is outside.
         let outside = right_click(&mut cx, end + point(px(1.), px(0.)));
