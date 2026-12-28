@@ -256,6 +256,7 @@ impl ParsedDocument {
     pub(super) fn render_root(
         &self,
         list_state: Option<ListState>,
+        block_frame: Option<super::text_view::BlockFrameFn>,
         node_cx: &NodeContext,
         window: &mut Window,
         cx: &mut App,
@@ -264,7 +265,7 @@ impl ParsedDocument {
             let blocks_len = self.blocks.len();
             return div().children(self.blocks.iter().enumerate().map(move |(ix, node)| {
                 let is_last = ix + 1 == blocks_len;
-                node.render_block(
+                let block = node.render_block(
                     NodeRenderOptions {
                         ix,
                         is_last,
@@ -273,7 +274,12 @@ impl ParsedDocument {
                     node_cx,
                     window,
                     cx,
-                )
+                );
+                let Some(frame) = block_frame else {
+                    return block;
+                };
+                let words = matches!(node, BlockNode::Paragraph(_) | BlockNode::Blockquote { .. });
+                frame(ix, words, block)
             }));
         };
 

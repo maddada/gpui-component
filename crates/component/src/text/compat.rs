@@ -197,6 +197,13 @@ impl TextView {
         self
     }
 
+    /// Puts an element of the host's around each top-level block (see
+    /// [`gpui_base::text::TextView::block_frame`]).
+    pub fn block_frame(mut self, frame: gpui_base::text::BlockFrameFn) -> Self {
+        self.inner = self.inner.block_frame(frame);
+        self
+    }
+
     /// Caps a fenced block's code at a height, per block; a capped block
     /// scrolls its code under its header. `None` leaves a block whole.
     pub fn code_block_max_height<F>(mut self, f: F) -> Self

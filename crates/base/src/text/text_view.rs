@@ -27,6 +27,9 @@ pub(crate) type CodeBlockHighlighterFn =
 
 /// Type for the per-block decision of whether a fenced block soft-wraps.
 pub(crate) type CodeBlockWrapFn = dyn Fn(&CodeBlock) -> bool + Send + Sync;
+/// Puts an element of the host's around one top-level block. See
+/// [`TextView::block_frame`].
+pub type BlockFrameFn = fn(usize, bool, AnyElement) -> AnyElement;
 
 /// Type for the per-block height a fenced block's code is capped at.
 pub(crate) type CodeBlockMaxHeightFn = dyn Fn(&CodeBlock) -> Option<Pixels> + Send + Sync;
@@ -198,6 +201,7 @@ pub struct TextView {
     max_lines: Option<usize>,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     code_block_wrap: Option<Arc<CodeBlockWrapFn>>,
+    block_frame: Option<BlockFrameFn>,
     code_block_max_height: Option<Arc<CodeBlockMaxHeightFn>>,
     code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
     table_actions: Option<Arc<TableActionsFn>>,
@@ -257,6 +261,7 @@ impl TextView {
             max_lines: None,
             code_block_actions: None,
             code_block_wrap: None,
+            block_frame: None,
             code_block_max_height: None,
             code_block_highlighter: None,
             table_actions: None,
@@ -293,6 +298,7 @@ impl TextView {
             max_lines: None,
             code_block_actions: None,
             code_block_wrap: None,
+            block_frame: None,
             code_block_max_height: None,
             code_block_highlighter: None,
             table_actions: None,
@@ -329,6 +335,7 @@ impl TextView {
             max_lines: None,
             code_block_actions: None,
             code_block_wrap: None,
+            block_frame: None,
             code_block_max_height: None,
             code_block_highlighter: None,
             table_actions: None,
@@ -480,6 +487,18 @@ impl TextView {
         F: Fn(&CodeBlock) -> bool + Send + Sync + 'static,
     {
         self.code_block_wrap = Some(Arc::new(f));
+        self
+    }
+
+    /// Put an element of the host's around each top-level block of a view that
+    /// does not scroll itself, such as one that moves the block (Ghostex fork).
+    ///
+    /// `frame` gets the block's index, whether it is words that wrap (a
+    /// paragraph or a quote), and the block. The view may be drawn again from
+    /// its last frame without asking the frame, so a host whose frame draws
+    /// something else each time marks the view's state to be rendered.
+    pub fn block_frame(mut self, frame: BlockFrameFn) -> Self {
+        self.block_frame = Some(frame);
         self
     }
 
@@ -922,6 +941,7 @@ impl Element for TextView {
             }
             state.code_block_actions = self.code_block_actions.clone();
             state.code_block_wrap = self.code_block_wrap.clone();
+            state.block_frame = self.block_frame;
             state.code_block_max_height = self.code_block_max_height.clone();
             state.code_block_highlighter = code_block_highlighter;
             state.table_actions = self.table_actions.clone();

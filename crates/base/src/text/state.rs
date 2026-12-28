@@ -161,6 +161,7 @@ pub struct TextViewState {
     pub(super) text_view_style: Arc<TextViewStyle>,
     pub(super) code_block_actions: Option<std::sync::Arc<CodeBlockActionsFn>>,
     pub(super) code_block_wrap: Option<std::sync::Arc<CodeBlockWrapFn>>,
+    pub(super) block_frame: Option<super::text_view::BlockFrameFn>,
     pub(super) code_block_max_height:
         Option<std::sync::Arc<super::text_view::CodeBlockMaxHeightFn>>,
     pub(super) code_block_highlighter: Option<std::sync::Arc<CodeBlockHighlighterFn>>,
@@ -316,6 +317,7 @@ impl TextViewState {
             text_view_style: Arc::default(),
             code_block_actions: None,
             code_block_wrap: None,
+            block_frame: None,
             code_block_max_height: None,
             code_block_highlighter: None,
             table_actions: None,
@@ -1239,6 +1241,7 @@ impl Render for TextViewState {
                     } else {
                         None
                     },
+                    self.block_frame,
                     &node_cx,
                     window,
                     cx,
