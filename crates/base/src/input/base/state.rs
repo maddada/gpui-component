@@ -2759,6 +2759,78 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.propagate();
     }
 
+    /// Whether a right click at `position`, whose nearest caret offset is
+    /// `offset`, landed on the selected text and so leaves it selected.
+    ///
+    /// The nearest offset alone cannot tell: on the second half of the last
+    /// selected character it is the selection's end, which is outside it.
+    fn right_click_keeps_selection(&self, position: Point<Pixels>, offset: usize) -> bool {
+        let selection = self.active_selection();
+        !selection.is_empty()
+            && (selection.contains(offset)
+                || (offset == selection.end
+                    && self
+                        .unit_under(position, offset)
+                        .is_some_and(|unit| selection.contains(unit.start))))
+    }
+
+    /// Where the word starts that a right click outside the selection selects,
+    /// as macOS text fields do. Elsewhere, and on macOS off a word, the click
+    /// only moves the caret.
+    fn word_for_right_click(&self, position: Point<Pixels>, offset: usize) -> Option<usize> {
+        if !cfg!(target_os = "macos")
+            || self.masked
+            || self.inline_replacement_under(position).is_some()
+        {
+            return None;
+        }
+        let start = self.unit_under(position, offset)?.start;
+        self.text
+            .char_at(start)
+            .filter(|char| !char.is_whitespace())
+            .map(|_| start)
+    }
+
+    /// The character, or the inline replacement, drawn under `position`, whose
+    /// nearest caret offset is `offset`.
+    fn unit_under(&self, position: Point<Pixels>, offset: usize) -> Option<Range<usize>> {
+        if let Some(replacement) = self.inline_replacement_under(position) {
+            return Some(replacement);
+        }
+        let last_layout = self.last_layout.as_ref()?;
+        let position = position - self.last_bounds?.origin;
+        let caret = |offset: usize| {
+            let offset = if self.masked {
+                self.text.offset_to_char_index(offset) * MASK_CHAR.len_utf8()
+            } else {
+                offset
+            };
+            self.line_and_position_for_offset(offset).2
+        };
+        // An offset inside a glyph drawn for several characters (an emoji with
+        // a skin tone) has the caret of the glyph's end.
+        let mut previous = self.previous_boundary(offset);
+        while previous > 0 && caret(previous).is_some() && caret(previous) == caret(offset) {
+            previous = self.previous_boundary(previous);
+        }
+        [previous..offset, offset..self.next_boundary(offset)]
+            .into_iter()
+            .filter(|unit| !unit.is_empty() && self.text.char_at(unit.start) != Some('\n'))
+            .find(|unit| {
+                let (Some(start), Some(end)) = (caret(unit.start), caret(unit.end)) else {
+                    return false;
+                };
+                if position.y < start.y || position.y >= start.y + last_layout.line_height {
+                    return false;
+                }
+                // The last character of a wrapped row ends where the next row starts.
+                if end.y != start.y {
+                    return position.x >= start.x;
+                }
+                position.x >= start.x.min(end.x) && position.x < start.x.max(end.x)
+            })
+    }
+
     /// Show the right-click context menu as a native OS menu.
     pub(crate) fn handle_right_click_menu(
         &mut self,
@@ -2774,7 +2846,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        if !self.active_selection().contains(offset) {
+        if !self.right_click_keeps_selection(position, offset) {
             self.move_to(offset, None, cx);
         }
 
@@ -2970,6 +3042,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         // A token that consumed the press (a double click selecting it) must
         // not also place the caret.
         if window.default_prevented() {
+            crate::global_state::GlobalState::suppress_text_selection(cx);
             return;
         }
         // A tap asks for the virtual keyboard. Focus alone does not when it
@@ -3042,8 +3115,16 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Show Mouse context menu
         if event.button == MouseButton::Right {
             if self.enable_context_menu {
-                if !self.active_selection().contains(offset) {
-                    self.move_to(offset, None, cx);
+                if !self.right_click_keeps_selection(event.position, offset) {
+                    match self.word_for_right_click(event.position, offset) {
+                        Some(word) => {
+                            self.move_to(word, None, cx);
+                            self.select_word(word, window, cx);
+                            // Only a double click's drag goes on word by word.
+                            self.selected_word_range = None;
+                        }
+                        None => self.move_to(offset, None, cx),
+                    }
                 }
                 self.pending_context_menu = Some((event.position, offset));
             }
@@ -7616,6 +7697,69 @@ mod tests {
             })
         });
         assert_eq!(calls.get(), 2);
+    }
+
+    #[gpui::test]
+    fn right_click_keeps_the_selection_up_to_its_last_edge(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("hello brave", window, cx);
+                state.set_selected_range(0..5, cx);
+                state.focus(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        let edge = |cx: &mut VisualTestContext, offset: usize| {
+            input.read_with(cx, |state, _| {
+                let bounds = state.range_to_bounds(&(offset..offset)).unwrap();
+                point(bounds.left(), bounds.center().y)
+            })
+        };
+        let right_click = |cx: &mut VisualTestContext, position| {
+            cx.simulate_mouse_down(position, MouseButton::Right, Default::default());
+            cx.simulate_mouse_up(position, MouseButton::Right, Default::default());
+            input.read_with(cx, |state, _| state.selected_range())
+        };
+
+        // The nearest caret offset here is the selection's end already.
+        let end = edge(&mut cx, 5);
+        assert_eq!(right_click(&mut cx, end - point(px(1.), px(0.))), 0..5);
+        let start = edge(&mut cx, 0);
+        assert_eq!(right_click(&mut cx, start), 0..5);
+
+        // On the space after it, and further on, the click is outside.
+        let outside = right_click(&mut cx, end + point(px(1.), px(0.)));
+        assert_eq!(outside, 5..5);
+        let word = edge(&mut cx, 8) + point(px(1.), px(0.));
+        let expected = if cfg!(target_os = "macos") {
+            6..11
+        } else {
+            8..8
+        };
+        assert_eq!(right_click(&mut cx, word), expected);
+        input.read_with(&cx, |state, _| {
+            assert_eq!(state.selected_word_range, None);
+        });
+
+        // One glyph of two characters.
+        let text = "ok \u{1f44d}\u{1f3fd} go";
+        let glyph_end = "ok \u{1f44d}\u{1f3fd}".len();
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                state.set_selected_range(0..glyph_end, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        let end = edge(&mut cx, glyph_end);
+        assert_eq!(
+            right_click(&mut cx, end - point(px(1.), px(0.))),
+            0..glyph_end
+        );
     }
 
     #[gpui::test]

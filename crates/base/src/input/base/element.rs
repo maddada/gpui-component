@@ -4487,7 +4487,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             Self::paint_inline_replacement_frames(&prepaint.inline_replacement_pills, window);
 
             // Paint selections
-            if window.is_window_active() {
+            if crate::GlobalState::shows_selection_highlight(window, cx) {
                 let secondary_selection = Hsla {
                     s: 0.1,
                     ..editor_style.selection

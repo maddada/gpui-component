@@ -416,7 +416,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    fn inline_replacement_under(&self, position: Point<Pixels>) -> Option<Range<usize>> {
+    pub(super) fn inline_replacement_under(&self, position: Point<Pixels>) -> Option<Range<usize>> {
         if !self.inline_replacements_visible() {
             return None;
         }

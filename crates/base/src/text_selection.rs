@@ -3455,6 +3455,10 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
         if phase.capture() {
             GlobalState::init(cx);
             GlobalState::reset_text_selection_suppression(cx);
+            // A capture listener that ran before this one claimed the press.
+            if window.default_prevented() {
+                GlobalState::suppress_text_selection(cx);
+            }
             let handlers = state.update(cx, |state, cx| {
                 if state.mouse_down_prepared {
                     return Vec::new();
