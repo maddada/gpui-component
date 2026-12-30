@@ -343,32 +343,28 @@ impl<'a> Document<'a> {
     /// table cell clamps to the text a reader would expect.
     ///
     /// CDXC:SessionChat 2026-12-30 WHY:
-    /// Only text the reader can see counts while the pointer is over a viewport. A run is laid out whole, so the part a capped scroll box clips away still has bounds, and they lie over whatever is drawn below the box. A long command in its capped box "covered" the Result box under it that way: the press found the result's text, the first pixel of pointer movement found the hidden command, and a plain click selected everything from the start of the result to the click. Text behind a floating card is hidden the same way.
+    /// Only text the reader can see counts. A run is laid out whole, so the part a capped scroll box clips away still has bounds, and they lie over whatever is drawn below the box. A long command in its capped box "covered" the Result box under it that way: the press found the result's text, the first pixel of pointer movement found the hidden command, and a plain click selected everything from the start of the result to the click. Text behind a floating card is hidden the same way.
     ///
-    /// A pointer past the edge of every viewport still reaches the text the
-    /// outermost one clips, so a drag selects through the text beyond the edge
-    /// rather than stopping at what is on screen.
-    pub(crate) fn nearest(&self, position: Point<Pixels>, window: &Window) -> Option<RunHit> {
-        let mut clips: Vec<Bounds<Pixels>> = Vec::new();
-        for (_, run) in &self.runs {
-            let clip = run.hitbox.content_mask.bounds;
-            if clips.last() != Some(&clip) && !clips.contains(&clip) {
-                clips.push(clip);
-            }
-        }
-        let in_view = clips.iter().any(|clip| clip.contains(&position));
-        let nested = |clip: &Bounds<Pixels>| {
-            clips
-                .iter()
-                .any(|other| other != clip && other.intersect(clip) == *clip)
-        };
+    /// The one exception is a drag that began at `anchor` and left that text's
+    /// viewport over its top or bottom edge, with no other text to select on
+    /// that side: it selects on through the text beyond the edge rather than
+    /// stopping at what is on screen.
+    pub(crate) fn nearest(
+        &self,
+        position: Point<Pixels>,
+        anchor: Option<DocPoint>,
+        window: &Window,
+    ) -> Option<RunHit> {
+        let left_viewport = anchor
+            .map(|anchor| self.run(anchor).hitbox.content_mask.bounds)
+            .filter(|clip| self.nothing_beyond(clip, position));
 
         let mut candidates = Vec::with_capacity(self.runs.len());
         for (index, (_, run)) in self.runs.iter().enumerate() {
-            let area = if in_view || nested(&run.hitbox.content_mask.bounds) {
-                run.visible
-            } else {
+            let area = if left_viewport == Some(run.hitbox.content_mask.bounds) {
                 run.hitbox.bounds
+            } else {
+                run.visible
             };
             if area.size.width <= Pixels::ZERO || area.size.height <= Pixels::ZERO {
                 continue;
@@ -387,7 +383,7 @@ impl<'a> Document<'a> {
         let mut nearest = candidates.iter().min_by(closest)?;
         // Something may be drawn over the nearest text; take the nearest that
         // shows. The first one nearly always does.
-        if in_view && !self.shows(nearest, position, window) {
+        if left_viewport.is_none() && !self.shows(nearest, position, window) {
             let mut ordered = candidates.iter().collect::<Vec<_>>();
             ordered.sort_by(closest);
             nearest = ordered
@@ -395,8 +391,37 @@ impl<'a> Document<'a> {
                 .find(|candidate| self.shows(candidate, position, window))
                 .unwrap_or(nearest);
         }
-        let index = nearest.0;
-        Some(self.runs[index].1.hit(index, position))
+        let (index, area, _) = *nearest;
+        let run = self.runs[index].1;
+        // One run can hold many lines, some clipped away: beside its visible
+        // part the pointer is on none of them, and nearest to the last seen.
+        if area != run.hitbox.bounds && !area.contains(&position) {
+            let mut hit = run.hit(index, inside(area, position));
+            hit.on_glyph = false;
+            return Some(hit);
+        }
+        Some(run.hit(index, position))
+    }
+
+    /// Whether `position` is past the top or bottom of the viewport `clip`,
+    /// with no visible text of another viewport beyond that edge.
+    fn nothing_beyond(&self, clip: &Bounds<Pixels>, position: Point<Pixels>) -> bool {
+        let above = position.y < clip.top();
+        let below = position.y >= clip.bottom();
+        (above || below)
+            && !self.runs.iter().any(|(_, run)| {
+                let visible = run.visible;
+                visible.size.width > Pixels::ZERO
+                    && visible.size.height > Pixels::ZERO
+                    && run.hitbox.content_mask.bounds != *clip
+                    && visible.left() < clip.right()
+                    && visible.right() > clip.left()
+                    && if above {
+                        visible.bottom() <= clip.top()
+                    } else {
+                        visible.top() >= clip.bottom()
+                    }
+            })
     }
 
     /// Whether the point of a run's visible `area` closest to `position` is
@@ -407,13 +432,7 @@ impl<'a> Document<'a> {
         position: Point<Pixels>,
         window: &Window,
     ) -> bool {
-        // Just inside, as the far edges are not part of the bounds.
-        let inset = |length: Pixels| (length / 2.).min(gpui::px(0.5));
-        let (x, y) = (inset(area.size.width), inset(area.size.height));
-        let point = gpui::point(
-            position.x.clamp(area.left() + x, area.right() - x),
-            position.y.clamp(area.top() + y, area.bottom() - y),
-        );
+        let point = inside(*area, position);
         self.runs[*index].1.hitbox.is_hovered_at(point, window)
     }
 
@@ -596,6 +615,17 @@ impl<'a> Document<'a> {
         }
         spans
     }
+}
+
+/// The point of `area` closest to `position`, just inside, as the far edges
+/// are not part of the bounds.
+fn inside(area: Bounds<Pixels>, position: Point<Pixels>) -> Point<Pixels> {
+    let inset = |length: Pixels| (length / 2.).min(gpui::px(0.5));
+    let (x, y) = (inset(area.size.width), inset(area.size.height));
+    gpui::point(
+        position.x.clamp(area.left() + x, area.right() - x),
+        position.y.clamp(area.top() + y, area.bottom() - y),
+    )
 }
 
 fn axis_distance(value: Pixels, low: Pixels, high: Pixels) -> f32 {
