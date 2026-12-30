@@ -4135,6 +4135,110 @@ mod tests {
         );
     }
 
+    /// A capped box whose text goes on far below its clip, the box under it,
+    /// and, when asked, a card with its own text floating over both.
+    struct StackedBoxesTestRoot {
+        command: Entity<TextViewState>,
+        result: Entity<TextViewState>,
+        card: Option<Entity<TextViewState>>,
+    }
+
+    impl Render for StackedBoxesTestRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .relative()
+                .child(crate::TextSelectionLayer)
+                .child(
+                    div()
+                        .w(px(300.))
+                        .h(px(40.))
+                        .overflow_hidden()
+                        .child(TextView::new(&self.command).selectable(true)),
+                )
+                .child(
+                    div()
+                        .w(px(300.))
+                        .p(px(8.))
+                        .child(TextView::new(&self.result).selectable(true)),
+                )
+                .children(self.card.as_ref().map(|card| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(300.))
+                        .h(px(200.))
+                        .p(px(20.))
+                        .occlude()
+                        .child(TextView::new(card).selectable(true))
+                }))
+        }
+    }
+
+    /// Text that is clipped away or covered is not under the pointer: a click
+    /// whose pointer moves a hair selected everything from the start of the
+    /// box to the click, because the move resolved to the hidden text.
+    #[gpui::test]
+    fn a_click_over_hidden_text_selects_nothing(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        for covered in [false, true] {
+            let (root, cx) = cx.add_window_view(|_, cx| {
+                let mut view = |text: String| cx.new(|cx| TextViewState::markdown(&text, cx));
+                StackedBoxesTestRoot {
+                    command: view(vec!["hidden command"; 30].join("\n\n")),
+                    result: view("first line of it\n\nsecond line of it".into()),
+                    card: covered.then(|| view("first card line\n\nsecond card line".into())),
+                }
+            });
+            let cx: &mut VisualTestContext = cx;
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let view = root.read_with(cx, |root, _| {
+                root.card.clone().unwrap_or_else(|| root.result.clone())
+            });
+            let lines = view.read_with(cx, |view, _| view.selection_adapter.text_bounds());
+            let (first, second) = (lines[0], *lines.last().unwrap());
+            // On the text, and in the blank space around it.
+            for at in [
+                point(second.left() + px(30.), second.center().y),
+                point(second.left() - px(4.), second.center().y),
+                point(second.left() + px(30.), second.bottom() + px(4.)),
+            ] {
+                cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+                cx.simulate_mouse_move(
+                    at + point(px(0.), px(0.4)),
+                    Some(MouseButton::Left),
+                    Modifiers::default(),
+                );
+                cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+                cx.update(|window, cx| {
+                    assert_eq!(
+                        TextSelection::selected_text(window, cx),
+                        "",
+                        "covered: {covered}, at {at:?}"
+                    )
+                });
+            }
+            // A drag still selects what it passes over, and only that.
+            cx.simulate_mouse_down(
+                point(first.left() + px(0.1), first.center().y),
+                MouseButton::Left,
+                Modifiers::default(),
+            );
+            let end = point(second.right() - px(0.1), second.center().y);
+            cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+            cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+            let selected = cx.update(|window, cx| TextSelection::selected_text(window, cx));
+            assert!(
+                selected.starts_with("first")
+                    && selected.contains("second")
+                    && !selected.contains("hidden"),
+                "covered: {covered}, selected {selected:?}"
+            );
+        }
+    }
+
     #[gpui::test]
     fn double_click_selects_word(cx: &mut TestAppContext) {
         cx.update(crate::init);

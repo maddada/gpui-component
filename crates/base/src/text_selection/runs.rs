@@ -342,28 +342,79 @@ impl<'a> Document<'a> {
     /// horizontal, so a drag through a gutter, between blocks, or beside a
     /// table cell clamps to the text a reader would expect.
     ///
-    /// A run clipped by a scrolled container still counts: every painted run
-    /// is laid out, so a drag past the edge of the viewport selects through
-    /// the text beyond it rather than stopping at what is on screen. A press
-    /// only lands on visible text ([`Self::hit`]).
-    pub(crate) fn nearest(&self, position: Point<Pixels>) -> Option<RunHit> {
-        let mut best: Option<(usize, (f32, f32))> = None;
-        for (index, (_, run)) in self.runs.iter().enumerate() {
-            let bounds = run.hitbox.bounds;
-            if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
-                continue;
-            }
-            let dy = axis_distance(position.y, bounds.top(), bounds.bottom());
-            let dx = axis_distance(position.x, bounds.left(), bounds.right());
-            if best.is_none_or(|(_, best)| (dy, dx) < best) {
-                best = Some((index, (dy, dx)));
-            }
-            if dy == 0. && dx == 0. {
-                break;
+    /// CDXC:SessionChat 2026-12-30 WHY:
+    /// Only text the reader can see counts while the pointer is over a viewport. A run is laid out whole, so the part a capped scroll box clips away still has bounds, and they lie over whatever is drawn below the box. A long command in its capped box "covered" the Result box under it that way: the press found the result's text, the first pixel of pointer movement found the hidden command, and a plain click selected everything from the start of the result to the click. Text behind a floating card is hidden the same way.
+    ///
+    /// A pointer past the edge of every viewport still reaches the text the
+    /// outermost one clips, so a drag selects through the text beyond the edge
+    /// rather than stopping at what is on screen.
+    pub(crate) fn nearest(&self, position: Point<Pixels>, window: &Window) -> Option<RunHit> {
+        let mut clips: Vec<Bounds<Pixels>> = Vec::new();
+        for (_, run) in &self.runs {
+            let clip = run.hitbox.content_mask.bounds;
+            if clips.last() != Some(&clip) && !clips.contains(&clip) {
+                clips.push(clip);
             }
         }
-        let (index, _) = best?;
+        let in_view = clips.iter().any(|clip| clip.contains(&position));
+        let nested = |clip: &Bounds<Pixels>| {
+            clips
+                .iter()
+                .any(|other| other != clip && other.intersect(clip) == *clip)
+        };
+
+        let mut candidates = Vec::with_capacity(self.runs.len());
+        for (index, (_, run)) in self.runs.iter().enumerate() {
+            let area = if in_view || nested(&run.hitbox.content_mask.bounds) {
+                run.visible
+            } else {
+                run.hitbox.bounds
+            };
+            if area.size.width <= Pixels::ZERO || area.size.height <= Pixels::ZERO {
+                continue;
+            }
+            let dy = axis_distance(position.y, area.top(), area.bottom());
+            let dx = axis_distance(position.x, area.left(), area.right());
+            candidates.push((index, area, (dy, dx)));
+        }
+        let closest = |left: &&(usize, Bounds<Pixels>, (f32, f32)),
+                       right: &&(usize, Bounds<Pixels>, (f32, f32))| {
+            left.2
+                .0
+                .total_cmp(&right.2.0)
+                .then(left.2.1.total_cmp(&right.2.1))
+        };
+        let mut nearest = candidates.iter().min_by(closest)?;
+        // Something may be drawn over the nearest text; take the nearest that
+        // shows. The first one nearly always does.
+        if in_view && !self.shows(nearest, position, window) {
+            let mut ordered = candidates.iter().collect::<Vec<_>>();
+            ordered.sort_by(closest);
+            nearest = ordered
+                .into_iter()
+                .find(|candidate| self.shows(candidate, position, window))
+                .unwrap_or(nearest);
+        }
+        let index = nearest.0;
         Some(self.runs[index].1.hit(index, position))
+    }
+
+    /// Whether the point of a run's visible `area` closest to `position` is
+    /// free of anything drawn over it.
+    fn shows(
+        &self,
+        (index, area, _): &(usize, Bounds<Pixels>, (f32, f32)),
+        position: Point<Pixels>,
+        window: &Window,
+    ) -> bool {
+        // Just inside, as the far edges are not part of the bounds.
+        let inset = |length: Pixels| (length / 2.).min(gpui::px(0.5));
+        let (x, y) = (inset(area.size.width), inset(area.size.height));
+        let point = gpui::point(
+            position.x.clamp(area.left() + x, area.right() - x),
+            position.y.clamp(area.top() + y, area.bottom() - y),
+        );
+        self.runs[*index].1.hitbox.is_hovered_at(point, window)
     }
 
     /// The document point of a point held across frames, when its run was
