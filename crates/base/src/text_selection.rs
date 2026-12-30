@@ -2365,7 +2365,11 @@ impl WindowSelectionState {
         else {
             return;
         };
-        let Some(hit) = document.nearest(position, Some(anchor_start), window) else {
+        let Some(hit) = document.nearest(
+            position,
+            self.runs.did_hit_text.then_some(anchor_start),
+            window,
+        ) else {
             return;
         };
         // A press on a reference chip stays a click while the pointer is on
