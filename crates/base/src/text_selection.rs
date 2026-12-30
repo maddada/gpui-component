@@ -2109,7 +2109,7 @@ impl WindowSelectionState {
             // end, and the finger moves its head.
             let run_groups = self.run_groups.borrow();
             let document = runs::Document::new(&run_groups, self.active_scope);
-            let Some(held) = document.nearest(anchor_point) else {
+            let Some(held) = document.nearest(anchor_point, None, window) else {
                 return;
             };
             let held_point = held.caret;
@@ -2255,7 +2255,7 @@ impl WindowSelectionState {
         if direct.is_none() && self.hits_other_participant(position, window) {
             return false;
         }
-        let Some(hit) = direct.or_else(|| document.nearest(position)) else {
+        let Some(hit) = direct.or_else(|| document.nearest(position, None, window)) else {
             return false;
         };
         let granularity = match (direct.is_some(), click_count) {
@@ -2365,7 +2365,11 @@ impl WindowSelectionState {
         else {
             return;
         };
-        let Some(hit) = document.nearest(position) else {
+        let Some(hit) = document.nearest(
+            position,
+            self.runs.did_hit_text.then_some(anchor_start),
+            window,
+        ) else {
             return;
         };
         // A press on a reference chip stays a click while the pointer is on
