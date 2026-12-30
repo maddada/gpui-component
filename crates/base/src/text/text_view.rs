@@ -4224,7 +4224,7 @@ mod tests {
                 cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
                 cx.update(|window, cx| {
                     assert_eq!(
-                        TextSelection::selected_text(window, cx),
+                        crate::TextSelection::selected_text(window, cx),
                         "",
                         "covered: {covered}, at {at:?}"
                     )
@@ -4239,7 +4239,7 @@ mod tests {
             let end = point(second.right() - px(0.1), second.center().y);
             cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
             cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
-            let selected = cx.update(|window, cx| TextSelection::selected_text(window, cx));
+            let selected = cx.update(|window, cx| crate::TextSelection::selected_text(window, cx));
             assert!(
                 selected.starts_with("first")
                     && selected.contains("second")
@@ -4294,7 +4294,7 @@ mod tests {
         );
         cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
-        let selected = cx.update(|window, cx| TextSelection::selected_text(window, cx));
+        let selected = cx.update(|window, cx| crate::TextSelection::selected_text(window, cx));
         assert!(
             selected.contains("alpha") && selected.contains("delta") && !selected.contains("open"),
             "selected {selected:?}"
